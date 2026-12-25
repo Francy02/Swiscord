@@ -1,0 +1,42 @@
+#include <dirent.h>
+
+#include <common/utils.hpp>
+#include <cstring>
+
+namespace Utils {
+
+time_t current_time_millis() {
+  auto ms = std::chrono::time_point_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now());
+  return ms.time_since_epoch().count();
+}
+
+bool create_directories(const char *file_path) {
+  DIR *log_dir = opendir(file_path);
+  if (log_dir) {
+    closedir(log_dir);
+    return true;
+  }
+
+  for (const char *p = strchr(file_path + 1, '/'); p; p = strchr(p + 1, '/')) {
+    std::string path(file_path, p - file_path);
+    if (mkdir(path.c_str(), 0755) == -1) {
+      if (errno != EEXIST) {
+        return false;
+      }
+    }
+  }
+  mkdir(file_path, 0755);
+  return true;
+}
+
+bool check_interval(time_t &previous_time, time_t interval) {
+  time_t current = current_time_millis();
+  if (previous_time == 0 || current - previous_time >= interval) {
+    previous_time = current;
+    return true;
+  }
+  return false;
+}
+
+}  // namespace Utils

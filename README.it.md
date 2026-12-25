@@ -1,0 +1,281 @@
+<p align="center"><img src="docs/images/banner.jpg" alt="Swiscord: voce, chat e dirette di gioco, direttamente sulla console"></p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/piattaforma-Switch-FF3836" alt="Piattaforma: Switch">
+  <img src="https://img.shields.io/badge/serve-Atmosph%C3%A8re-2b2d31" alt="Serve Atmosphère">
+  <img src="https://img.shields.io/badge/lingue-12-2b2d31" alt="12 lingue">
+  <img src="https://img.shields.io/badge/licenza-GPL--3.0-2b2d31" alt="Licenza GPL-3.0">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <b>Italiano</b><br>
+  <a href="#cosa-fa">Cosa fa</a> ·
+  <a href="#installazione">Installazione</a> ·
+  <a href="#come-si-usa">Come si usa</a> ·
+  <a href="#domande-e-risposte">Domande</a> ·
+  <a href="#se-qualcosa-non-funziona">Problemi</a> ·
+  <a href="#per-chi-sviluppa">Sviluppatori</a>
+</p>
+
+**Swiscord è un client Discord non ufficiale per Nintendo Switch con custom
+firmware.** Parli con gli amici, leggi e scrivi messaggi e fai vedere il gioco a cui
+stai giocando. La console fa tutto da sola: niente computer, niente scheda di
+acquisizione, niente telefono accanto.
+
+> [!WARNING]
+> **Discord non permette i client non ufficiali con gli account personali.**
+> L'account che usi qui può essere limitato o chiuso. Creane un secondo per la
+> console e non usarne uno a cui tieni.
+
+## Schermate
+
+| Una chiamata, sopra il gioco | Il volume di ogni persona | La chat, con la sua tastiera |
+|:---:|:---:|:---:|
+| ![Il pannello durante una chiamata](docs/images/panel-live.png) | ![Il volume di una persona](docs/images/panel-volume.png) | ![Un messaggio in scrittura](docs/images/panel-keyboard.png) |
+
+| L'app a schermo intero: una chiamata | L'app a schermo intero: la chat |
+|:---:|:---:|
+| ![Quattro persone in chiamata](docs/images/app-call.png) | ![Un canale testuale](docs/images/app-chat.png) |
+
+<p align="center"><sub>Nomi, messaggi, foto e gioco sono inventati. Le schermate sono in inglese, ma l'app segue la lingua della console.</sub></p>
+
+## Cosa fa
+
+- **Canali vocali.** Ascolti e parli mentre giochi, con un volume per ogni persona
+  che la console si ricorda. Le chiamate sono cifrate da un capo all'altro, come
+  nell'app di Discord.
+- **Diretta del gioco (Go Live).** Gli amici guardano il gioco a cui stai giocando, con
+  il suo audio, in 720p a 30 fotogrammi al secondo.
+- **Chat.** Canali testuali e messaggi diretti, con il numero rosso sui canali dove ti
+  hanno menzionato.
+- **Notifiche sopra il gioco.** Chi è entrato nella tua chiamata, chi ti ha menzionato,
+  chi ti ha scritto, con la sua foto.
+- **Un pannello sopra il gioco.** Entra da sinistra con una combinazione di tasti e il
+  gioco non si chiude.
+- **Parte con la console.** Accedi una volta sola: da lì in poi si collega da solo, e
+  torna da solo quando cade la rete.
+- **Parla la tua lingua.** Italiano, inglese, francese, tedesco, spagnolo, portoghese,
+  olandese, russo, giapponese, coreano e cinese (semplificato e tradizionale): quella
+  della console.
+
+## Cosa serve
+
+| Cosa | Da sapere |
+|---|---|
+| **Console** | Una Nintendo Switch su cui funziona già [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere). Questa guida non spiega come modificare una console. |
+| **Ultrahand** | [Ultrahand](https://github.com/ppkantorski/Ultrahand-Overlay) mostra il pannello e le notifiche sopra il gioco. Senza, hai solo il pulsante nel menu HOME. |
+| **Account** | Un secondo account Discord, meglio se aperto sul telefono: accedere diventa molto più facile. |
+| **Microfono** | Per parlare, delle cuffie con microfono: la console non ne ha uno suo. Per ascoltare bastano gli altoparlanti. |
+
+È stato provato su una **Switch Lite con firmware 23.5.0 e Atmosphère 1.12.2**. Altri
+modelli e versioni dovrebbero andare, ma nessuno li ha ancora provati: facci sapere.
+
+## Installazione
+
+1. Scarica `swiscord-<versione>.zip` dall'[ultima versione](../../releases/latest).
+2. Spegni la console e collega la sua microSD al computer.
+3. Copia le cartelle `atmosphere`, `config` e `switch` dello zip nella cartella
+   principale della scheda. Se il computer lo chiede, **unisci** le cartelle: non perdi
+   niente di tuo.
+4. Rimetti la scheda e accendi la console.
+
+<details>
+<summary>Cosa c'è nello zip</summary>
+
+```text
+atmosphere/contents/5600000000000000/   la parte che lavora in background
+switch/.overlays/swiscord.ovl           il pannello sopra il gioco
+config/swiscord/licenses/               le licenze
+config/ultrahand/assets/                l'icona delle notifiche
+optional-home-button/                   l'app a schermo intero, al posto dell'eShop
+```
+
+</details>
+
+### Accedi con il telefono
+
+<img align="right" width="230" src="docs/images/panel-sign-in.png" alt="Il codice QR nel pannello">
+
+1. Sul telefono apri Discord **con l'account che vuoi sulla console**.
+2. Sulla console apri Ultrahand e scegli **Swiscord**. Compare un codice QR.
+3. Sul telefono vai nelle impostazioni di Discord, scegli di **scansionare un codice QR**
+   e inquadra la console.
+4. Conferma sul telefono. Fatto: la console si ricorda di te.
+
+L'[app a schermo intero](#facoltativo-lapp-a-schermo-intero-nel-menu-home) mostra lo
+stesso codice, accanto a e-mail e password. Con quelle Discord chiede spesso un captcha che
+la console non può mostrare: il codice QR è la strada facile.
+
+> [!IMPORTANT]
+> Conferma solo un codice che vedi sulla **tua** console. Chi ti mostra un codice e ti
+> chiede di inquadrarlo vuole il tuo account.
+
+<br clear="right">
+
+### Aprilo con una combinazione di tasti
+
+In Ultrahand vai su **Swiscord**, premi **Y** per aprire le sue impostazioni e scegli una
+combinazione, per esempio **ZL + ZR + Su**. Da quel momento il pannello si apre subito in
+qualunque gioco.
+
+### Facoltativo: l'app a schermo intero, nel menu HOME
+
+Copia nella cartella principale della scheda anche il contenuto di `optional-home-button`.
+Il pulsante **eShop** apre allora Swiscord, a tutto schermo, *al posto* dell'eShop. Per tornare indietro
+elimina la cartella `/atmosphere/contents/0100000000001042` e riavvia.
+
+## Come si usa
+
+Tutto funziona anche con il touch screen.
+
+| Tasto | Dove | Cosa fa |
+|:---:|---|---|
+| **A** | ovunque | Sceglie, entra in un canale, apre una chat |
+| **B** | ovunque | Torna indietro; chiude il pannello |
+| **+** | ovunque | Chiude l'app o il pannello. La chiamata continua |
+| **Y** | ovunque | Accende e spegne il microfono |
+| **X** | su una persona | Il suo volume, da 0% a 200% |
+| **X** | in una chat | Scrive |
+| **L / R** | canali | Server precedente e successivo |
+| **−** | in chiamata | Esce dalla chiamata |
+
+Sulla tastiera del pannello: **+** invia, **Y** cancella, **X** è lo spazio, **L** fa le
+maiuscole e **R** mostra numeri e simboli.
+
+### Trasmettere un gioco
+
+1. Entra in un canale vocale.
+2. Scegli **Trasmetti il gioco**.
+3. Chiudi il pannello e gioca. Gli amici cliccano sul tuo nome per guardare.
+
+La diretta va in pausa da sola quando vai nel menu HOME e riprende quando torni nel
+gioco. Alcuni giochi non permettono alla console di registrarli: quelli non si possono
+trasmettere.
+
+### Impostazioni
+
+Le apre l'ingranaggio in basso, nel pannello e nell'app: volume degli altri, volume e
+sensibilità del microfono, notifiche, suoni. Puoi anche nascondere i canali testuali dei
+server, se ti interessa solo la voce; i messaggi diretti restano sempre.
+
+## Domande e risposte
+
+<details>
+<summary><b>Discord può chiudere il mio account?</b></summary>
+
+Sì, può succedere. Discord non permette programmi come questo con un account personale, e
+non c'è un modo per renderlo sicuro. Usa un secondo account.
+
+Discord permette invece i **bot**, e Swiscord accetta anche il token di un bot: nell'app
+a schermo intero scrivi `Bot ` e poi il token nella prima casella, e lascia vuota la password. Un bot però
+non può fare dirette, e questa strada è stata provata molto meno.
+</details>
+
+<details>
+<summary><b>Nintendo può bloccare la mia console?</b></summary>
+
+È un rischio di qualunque custom firmware, con o senza Swiscord. Swiscord non parla mai
+con i server di Nintendo, ma non può nemmeno proteggerti.
+</details>
+
+<details>
+<summary><b>Rallenta i giochi?</b></summary>
+
+Usa la parte di processore che la console tiene per il sistema, e il codificatore video che
+già registra le tue clip. Voce e chat non si dovrebbero sentire. Mentre trasmetti un gioco
+molto pesante, l'immagine che vedono gli amici può andare un po' a scatti.
+</details>
+
+<details>
+<summary><b>Funziona insieme a SysDVR?</b></summary>
+
+Tutti e due usano il registratore della console, e ce n'è uno solo. Se SysDVR è
+acceso, Swiscord lo ferma quando parte una diretta e lo riavvia quando finisce. Se non
+ce l'hai, o è spento, non cambia nulla.
+</details>
+
+<details>
+<summary><b>Posso guardare le dirette o le webcam degli altri?</b></summary>
+
+No, puoi solo ascoltarli. Vedi però chi sta trasmettendo.
+</details>
+
+<details>
+<summary><b>Funziona su Switch 2?</b></summary>
+
+No.
+</details>
+
+<details>
+<summary><b>Come esco dall'account se non ho più la console?</b></summary>
+
+In Discord, dal telefono o dal computer, vai nelle impostazioni, apri **Dispositivi** e
+scollega quel dispositivo. Va bene anche cambiare la password.
+</details>
+
+## Se qualcosa non funziona
+
+| Cosa vedi | Cosa fare |
+|---|---|
+| *Il servizio in background non risponde* | Riavvia la console. Se resta così, copia di nuovo **tutti** i file dello zip: le tre parti devono avere la stessa versione. |
+| Swiscord non è in Ultrahand | Controlla che sulla scheda ci sia `/switch/.overlays/swiscord.ovl`. |
+| Il codice QR non compare | Controlla che la console sia collegata a Internet e che data e ora siano giuste. |
+| *Discord chiede un captcha* | Aspetta un po' e riprova con il codice QR. |
+| Gli altri non ti sentono | Servono delle cuffie con microfono. Nelle impostazioni guarda la barra di **Sensibilità del microfono** mentre parli: se non diventa verde, spostala verso sinistra. |
+| Nessuna notifica sopra il gioco | Devono essere accese sia nelle impostazioni di Swiscord sia in quelle di Ultrahand. |
+| *In questo canale vocale serve il permesso "Video"* | Chiedi a chi gestisce il server di dartelo in quel canale. |
+
+Non basta? Apri una [segnalazione](../../issues) e scrivi il modello della console, la
+versione del firmware e di Atmosphère e cosa stavi facendo. I registri sono in
+`/config/swiscord` (quello importante è `swiscord-sys.txt`). Non contengono messaggi né
+password, ma contengono i nomi dei tuoi server e canali: leggili prima di pubblicarli.
+**Non pubblicare mai `swiscord.ini`.**
+
+## Aggiornare e disinstallare
+
+**Aggiornare:** copia i file nuovi sopra quelli vecchi, come quando l'hai installato, e
+riavvia. Account e impostazioni restano.
+
+**Disinstallare:** esci dall'account nelle impostazioni, poi elimina questi dalla scheda e
+riavvia:
+
+```text
+/atmosphere/contents/5600000000000000
+/atmosphere/contents/0100000000001042     (solo se hai aggiunto il pulsante HOME)
+/config/swiscord
+/config/ultrahand/assets/notifications/swiscord.rgba
+/switch/.overlays/swiscord.ovl
+```
+
+## I tuoi dati
+
+Swiscord parla solo con Discord e non raccoglie niente. Quello che conserva è sulla tua
+scheda, in `/config/swiscord`: le impostazioni, i volumi, i registri e il **token di
+accesso** dell'account, in `swiscord.ini`. Chi ha quel file può usare il tuo account: non
+condividerlo e non copiarlo in giro. Uscendo dall'account il token viene cancellato.
+
+Avvisa le persone prima di trasmettere la loro voce, e trasmetti solo ciò che puoi.
+
+## Per chi sviluppa
+
+Compilazione, prove, traduzioni e suoni sono spiegati nel
+[README in inglese](README.md#for-developers); il funzionamento interno è in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), sempre in inglese.
+
+## Note legali
+
+- Swiscord **non è affiliato, approvato o collegato a Discord Inc. o a Nintendo Co.,
+  Ltd.** I loro nomi servono solo a dire con cosa funziona il programma. Tutti i marchi
+  sono dei rispettivi proprietari.
+- Non contiene codice, chiavi, firmware o giochi di Nintendo, e non aiuta a ottenerli.
+- Il custom firmware può far perdere la garanzia della console. Usi tutto a tuo rischio,
+  senza alcuna garanzia.
+
+### Licenza
+
+Copyright (C) 2026 Francy02. Swiscord è software libero sotto
+[GNU General Public License, versione 3](LICENSE): puoi usarlo, modificarlo e condividerlo.
+Se condividi una tua versione, condividi anche il suo codice, con la stessa licenza.
+
+Ciò che il progetto include o collega mantiene la propria licenza:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
