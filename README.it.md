@@ -17,6 +17,11 @@
   <a href="#per-chi-sviluppa">Sviluppatori</a>
 </p>
 
+<p align="center">
+  <a href="https://dsc.gg/chillinroom"><img src="https://img.shields.io/badge/Discord-Chillin%27%20Room-5865F2" alt="Discord: Chillin' Room"></a>
+  <a href="https://ko-fi.com/francy02"><img src="https://img.shields.io/badge/Sostienimi%20su%20Ko--fi-72a4f2" alt="Sostienimi su Ko-fi"></a>
+</p>
+
 **Swiscord è un client Discord non ufficiale per Nintendo Switch con custom
 firmware.** Parli con gli amici, leggi e scrivi messaggi e fai vedere il gioco a cui
 stai giocando. La console fa tutto da sola: niente computer, niente scheda di
@@ -268,6 +273,12 @@ Avvisa le persone prima di trasmettere la loro voce, e trasmetti solo ciò che p
 Compilazione, prove, traduzioni e suoni sono spiegati nel
 [README in inglese](README.md#for-developers); il funzionamento interno è in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), sempre in inglese.
+
+## Comunità e sostegno
+
+- **[Chillin' Room](https://dsc.gg/chillinroom)** è il mio server Discord: passa a salutare.
+- Swiscord è gratis. Se ti piace, puoi [sostenermi su Ko-fi](https://ko-fi.com/francy02): non sblocca niente, ma
+  aiuta.
 
 ## Note legali
 

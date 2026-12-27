@@ -17,6 +17,11 @@
   <a href="#for-developers">Developers</a>
 </p>
 
+<p align="center">
+  <a href="https://dsc.gg/chillinroom"><img src="https://img.shields.io/badge/Discord-Chillin%27%20Room-5865F2" alt="Discord: Chillin' Room"></a>
+  <a href="https://ko-fi.com/francy02"><img src="https://img.shields.io/badge/Support%20me%20on%20Ko--fi-72a4f2" alt="Support me on Ko-fi"></a>
+</p>
+
 **Swiscord is an unofficial Discord client for a Nintendo Switch with custom
 firmware.** Talk with your friends, read and write messages, and show them the
 game you are playing. The console does everything by itself: no computer, no
@@ -307,6 +312,12 @@ Put a 16-bit PCM file in `/config/swiscord/sounds`, with one of these names: `jo
 </details>
 
 How it works inside: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Community and support
+
+- **[Chillin' Room](https://dsc.gg/chillinroom)** is my Discord server: come and say hello.
+- Swiscord is free. If you like it, you can [support me on Ko-fi](https://ko-fi.com/francy02): it unlocks nothing,
+  but it helps.
 
 ## Legal
 
