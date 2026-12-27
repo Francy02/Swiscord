@@ -31,16 +31,20 @@ void run(std::shared_ptr<IPCClient> module) {
   }
 
   Pictures pictures(
-      3, 128, 128, 200,
+      3, 128, 128, 20 * 1024 * 1024,
       {[module](const std::string &key, std::string &data) {
          return module->loadPicture(key, data);
        },
        [module](const std::string &key, const std::string &data) {
          module->savePicture(key, data);
+       },
+       [module](int64_t message, int index) {
+         return module->getChatPicture(message, index);
        }});
   CanvasSoft canvas(
       width, height,
       [&](const Picture &picture) { return pictures.get(picture); },
+      [&](const Photo &photo) { return pictures.get(photo); },
       1024 * 1024);
   add_fonts(canvas);
   Session session(std::move(module));
@@ -58,6 +62,7 @@ void run(std::shared_ptr<IPCClient> module) {
     const double now = seconds();
     pad.scan();
     controls.buttons(pad.pressed(), pad.held(), now);
+    controls.stick(pad.right().x, pad.right().y);
     if (const auto *finger = pad.finger())
       controls.touch(true, static_cast<float>(finger->x),
                      static_cast<float>(finger->y));
@@ -79,6 +84,7 @@ void run(std::shared_ptr<IPCClient> module) {
     --frames;
 
     double start = seconds();
+    pictures.frame();
     canvas.begin();
     open = view.frame(controls.input(), model, now);
     double spent = seconds() - start;
@@ -114,6 +120,8 @@ void run(std::shared_ptr<IPCClient> module) {
     }
   }
   framebufferClose(&buffer);
+  const std::string report = pictures.report();
+  if (!report.empty()) Logger::write("%s\n", report.c_str());
   Logger::write("App closed\n");
 }
 

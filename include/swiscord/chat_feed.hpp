@@ -23,15 +23,32 @@
 // The text chat on screen: one channel at a time, only while somebody looks.
 // No platform dependencies: tests/test_chat.py builds it on the host.
 
+// How many pictures were read, and why some stayed a line of text. For the log:
+// only numbers, nothing of what they are.
+struct PicturesSeen {
+  std::atomic<uint32_t> shown{0}, too_many{0}, hidden{0}, no_size{0},
+      elsewhere{0};
+};
+
 // The messages of a channel, from Discord's JSON to what the screen shows.
 class ChatFeed {
  public:
   using Message = IPCStruct::ChatMessage;
   using Value = rapidjson::Value;
   static constexpr size_t max_messages = 100;
+  static inline PicturesSeen seen_pictures;
 
-  void clear() { _messages.clear(); }
+  void clear() {
+    _messages.clear();
+    _links.clear();
+  }
   const std::vector<Message> &messages() const { return _messages; }
+  // Where a picture of a message is, empty when we do not have it.
+  std::string picture(int64_t message, size_t index) const {
+    const auto it = _links.find(message);
+    return it == _links.end() || index >= it->second.size() ? std::string()
+                                                            : it->second[index];
+  }
 
   // The answer of GET /messages, newest first. Returns how many there were, or
   // -1 when it is not a list.
@@ -41,9 +58,13 @@ class ChatFeed {
     document.Parse(json.data(), json.size());
     if (document.HasParseError() || !document.IsArray()) return -1;
     std::vector<Message> fresh;
+    std::vector<Links> links;
     for (const auto &item : document.GetArray()) {
       Message message{};
-      if (read(item, self, message)) fresh.push_back(message);
+      Links found;
+      if (!read(item, self, message, &found)) continue;
+      fresh.push_back(message);
+      links.push_back(std::move(found));
     }
     // Nothing in common and all newer: what is in between was never seen.
     if (!fresh.empty() && !_messages.empty()) {
@@ -63,30 +84,33 @@ class ChatFeed {
                                        }),
                         _messages.end());
     }
-    for (const auto &message : fresh) put(message);
+    for (size_t i = 0; i < fresh.size(); ++i) put(fresh[i], std::move(links[i]));
+    for (auto it = _links.begin(); it != _links.end();)
+      it = has(it->first) ? std::next(it) : _links.erase(it);
     return static_cast<int>(document.Size());
   }
   static constexpr size_t requested = 30;
 
   bool add(const Value &data, int64_t self) {
     Message message{};
-    if (!read(data, self, message)) return false;
-    put(message);
+    Links links;
+    if (!read(data, self, message, &links)) return false;
+    put(message, std::move(links));
     return true;
   }
   // Only the messages we have: an old one must not appear at the bottom.
   bool edit(const Value &data, int64_t self) {
     Message message{};
-    if (!read(data, self, message)) return false;
-    const auto it = find(message.id);
-    if (it == _messages.end() || it->id != message.id) return false;
-    *it = message;
+    Links links;
+    if (!read(data, self, message, &links) || !has(message.id)) return false;
+    put(message, std::move(links));
     return true;
   }
   bool remove(int64_t id) {
     const auto it = find(id);
     if (it == _messages.end() || it->id != id) return false;
     _messages.erase(it);
+    _links.erase(id);
     return true;
   }
 
@@ -109,8 +133,9 @@ class ChatFeed {
                                          value->GetStringLength())
                : 0;
   }
+  // Only words: a picture is a line that says so.
   static bool parse(const Value &data, int64_t self, Message &out) {
-    return read(data, self, out);
+    return read(data, self, out, nullptr);
   }
   static int number(const Value &object, const char *name) {
     const Value *value = member(object, name);
@@ -122,7 +147,9 @@ class ChatFeed {
   }
 
  private:
+  using Links = std::vector<std::string>;  // of the pictures of a message
   std::vector<Message> _messages;  // oldest first
+  std::map<int64_t, Links> _links;
 
   std::vector<Message>::iterator find(int64_t id) {
     return std::lower_bound(
@@ -130,7 +157,19 @@ class ChatFeed {
         [](const Message &message, int64_t value) { return message.id < value; });
   }
 
-  void put(const Message &message) {
+  bool has(int64_t id) {
+    const auto it = find(id);
+    return it != _messages.end() && it->id == id;
+  }
+
+  void put(const Message &message, Links links) {
+    place(message);
+    if (links.empty() || !has(message.id))
+      _links.erase(message.id);
+    else
+      _links[message.id] = std::move(links);
+  }
+  void place(const Message &message) {
     const auto it = find(message.id);
     if (it != _messages.end() && it->id == message.id) {
       *it = message;
@@ -139,6 +178,7 @@ class ChatFeed {
     if (_messages.size() >= max_messages) {
       if (it == _messages.begin()) return;
       const auto index = it - _messages.begin() - 1;
+      _links.erase(_messages.front().id);
       _messages.erase(_messages.begin());
       _messages.insert(_messages.begin() + index, message);
     } else {
@@ -292,13 +332,99 @@ class ChatFeed {
     out += text;
   }
 
-  // Everything that is not text gets a line of its own.
-  static std::string body(const Value &message) {
-    std::string out = readable(text(message, "content"), message);
+  // What can be shown as it is, instead of a line of text.
+  struct Pictures {
+    std::vector<IPCStruct::ChatPicture> items;
+    Links links;
+  };
+
+  // Only what is on Discord's servers, which make it as small as we need: the
+  // console never contacts anybody else because of a message.
+  static bool hosted(const std::string &link) {
+    constexpr size_t start = 8;
+    if (link.compare(0, start, "https://") != 0 ||
+        link.size() >= sizeof(IPCStruct::ChatPictureLink::url) ||
+        std::any_of(link.begin(), link.end(),
+                    [](char c) { return c <= ' ' || c > '~'; }))
+      return false;
+    const std::string host = link.substr(start, link.find('/', start) - start);
+    const std::string end = ".discordapp.net";
+    return host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") ==
+               std::string::npos &&
+           host.size() > end.size() &&
+           host.compare(host.size() - end.size(), end.size(), end) == 0;
+  }
+
+  // most: the longest side, 0 = as it is.
+  static bool keep(const Value &media, IPCStruct::PictureKind kind, int most,
+                   Pictures *shown) {
+    if (!shown) return false;
+    if (shown->items.size() >= IPCStruct::max_chat_pictures) {
+      ++seen_pictures.too_many;
+      return false;
+    }
+    int w = number(media, "width"), h = number(media, "height");
+    const std::string link = text(media, "proxy_url");
+    if (w <= 0 || h <= 0 || !hosted(link)) {
+      ++(w <= 0 || h <= 0 ? seen_pictures.no_size : seen_pictures.elsewhere);
+      return false;
+    }
+    ++seen_pictures.shown;
+    const int side = std::max(w, h);
+    const int64_t limit = most ? std::min(most, side) : std::min(side, 16384);
+    w = std::max<int>(1, static_cast<int>(w * limit / side));
+    h = std::max<int>(1, static_cast<int>(h * limit / side));
+    shown->items.push_back(
+        {static_cast<uint16_t>(w), static_cast<uint16_t>(h), kind});
+    shown->links.push_back(link);
+    return true;
+  }
+
+  static bool attachment(const Value &item, const std::string &type,
+                         Pictures *shown) {
+    using Kind = IPCStruct::PictureKind;
+    constexpr int spoiler = 8;
+    const bool video = type.compare(0, 6, "video/") == 0;
+    if (!video && type.compare(0, 6, "image/") != 0) return false;
+    if ((number(item, "flags") & spoiler) ||
+        text(item, "filename").compare(0, 8, "SPOILER_") == 0) {
+      ++seen_pictures.hidden;
+      return false;
+    }
+    return keep(item,
+                video                 ? Kind::Video
+                : type == "image/gif" ? Kind::Moving
+                                      : Kind::Still,
+                0, shown) &&
+           !video;  // it does not play here: its line stays
+  }
+
+  // The preview of an address.
+  static bool preview(const Value &item, const std::string &type,
+                      Pictures *shown) {
+    using Kind = IPCStruct::PictureKind;
+    if (const Value *image = member(item, "image"))
+      return keep(*image, Kind::Still, 0, shown);
+    const Value *small = member(item, "thumbnail");
+    if (!small) return false;
+    const bool large = type == "image" || type == "gifv" || type == "video" ||
+                       type == "article";
+    return keep(*small,
+                type == "gifv"    ? Kind::Moving
+                : type == "video" ? Kind::Video
+                                  : Kind::Still,
+                large ? 0 : 80, shown);
+  }
+
+  // Everything that is not text, and is not shown, gets a line of its own.
+  static std::string body(const Value &message, Pictures *shown = nullptr) {
+    const std::string content = text(message, "content");
+    std::string words = readable(content, message), out;
     if (const Value *list = member(message, "attachments"))
       if (list->IsArray())
         for (const auto &item : list->GetArray()) {
           const std::string type = text(item, "content_type");
+          if (attachment(item, type, shown)) continue;
           const char *kind = type.compare(0, 6, "image/") == 0   ? tr("Picture")
                              : type.compare(0, 6, "video/") == 0 ? tr("Video")
                              : type.compare(0, 6, "audio/") == 0 ? tr("Audio")
@@ -312,6 +438,13 @@ class ChatFeed {
     if (const Value *list = member(message, "embeds"))
       if (list->IsArray())
         for (const auto &item : list->GetArray()) {
+          const std::string type = text(item, "type");
+          if (preview(item, type, shown) &&
+              (type == "image" || type == "gifv")) {
+            // The address alone says nothing more than the picture.
+            if (content == text(item, "url")) words.clear();
+            continue;
+          }
           std::string title = text(item, "title");
           if (title.empty()) title = text(item, "description");
           if (title.size() > 300) {
@@ -328,8 +461,10 @@ class ChatFeed {
       if (list->IsArray())
         for (const auto &item : list->GetArray())
           if (const Value *inner = member(item, "message"))
-            line(out, "[" + std::string(tr("Forwarded")) + "] " + body(*inner));
-    return out;
+            line(out, "[" + std::string(tr("Forwarded")) + "] " +
+                          body(*inner, shown));
+    line(words, out);
+    return words;
   }
 
   static const char *event(int type) {
@@ -346,19 +481,23 @@ class ChatFeed {
     }
   }
 
-  static bool read(const Value &data, int64_t self, Message &out) {
+  // links: null when pictures cannot be shown.
+  static bool read(const Value &data, int64_t self, Message &out,
+                   Links *links) {
     const int64_t message_id = id(data, "id");
     const Value *author = member(data, "author");
     if (message_id <= 0 || !author) return false;
     uint32_t flags = 0;
     std::string words;
+    Pictures shown;
     const char *what = event(number(data, "type"));
     if (what) {
       flags |= IPCStruct::ChatFlag::System;
       words = what;
     } else {
-      words = emoji(body(data));
-      if (words.empty()) words = "[" + std::string(tr("Content not visible here")) + "]";
+      words = emoji(body(data, links ? &shown : nullptr));
+      if (words.empty() && shown.items.empty())
+        words = "[" + std::string(tr("Content not visible here")) + "]";
     }
     if (member(data, "edited_timestamp")) flags |= IPCStruct::ChatFlag::Edited;
     if (flag(data, "mention_everyone")) flags |= IPCStruct::ChatFlag::Mention;
@@ -383,6 +522,9 @@ class ChatFeed {
         IPCStruct::create_discord_user(id(*author, "id"), name(*author),
                                        text(*author, "avatar")),
         words, reply, flags);
+    out.picture_count = static_cast<uint32_t>(shown.items.size());
+    std::copy(shown.items.begin(), shown.items.end(), out.pictures);
+    if (links) *links = std::move(shown.links);
     return true;
   }
 };
@@ -400,9 +542,23 @@ class ChatService {
                                     const char *method, const std::string &path,
                                     const std::string &body)>;
   using Clock = std::function<int64_t()>;  // milliseconds
+  // The screenshots of the console, for who wants to send one.
+  struct Screenshots {
+    std::function<size_t(const std::string &id)> size;  // 0 = not there any more
+    std::function<std::string(const std::string &id)> name;
+    std::function<Reply(const std::string &address, const std::string &id)>
+        upload;
+  };
 
-  ChatService(Fetch fetch, Clock clock)
-      : _fetch(std::move(fetch)), _clock(std::move(clock)) {}
+  ChatService(Fetch fetch, Clock clock, Screenshots screenshots = {})
+      : _fetch(std::move(fetch)),
+        _clock(std::move(clock)),
+        _screenshots(std::move(screenshots)) {}
+
+  // A message did not leave, and nobody has that chat on screen to see it.
+  void onLost(std::function<void(const std::string &reason)> lost) {
+    _lost = std::move(lost);
+  }
 
   // channel 0 = closed.
   void open(const std::string &authorization, int64_t self, int64_t channel) {
@@ -440,12 +596,19 @@ class ChatService {
     }
   }
 
-  void send(int64_t channel, const std::string &text) {
+  // Words, a screenshot of the console, or both.
+  void send(int64_t channel, const std::string &text,
+            const std::string &screenshot = "") {
     std::scoped_lock lock(_mutex);
-    if (channel != _channel || !channel || text.empty() ||
-        _outgoing.size() >= 5)
+    if (channel != _channel || !channel ||
+        (text.empty() && screenshot.empty()) || _outgoing.size() >= 5)
       return;
-    _outgoing.emplace_back(channel, text);
+    Outgoing message;
+    message.channel = channel;
+    message.number = ++_written;
+    message.text = text;
+    message.screenshot = screenshot;
+    _outgoing.push_back(std::move(message));
     _error.clear();
     ++_version;
   }
@@ -536,7 +699,7 @@ class ChatService {
     page.loading_older = _want_older;
     page.sending = false;
     for (const auto &item : _outgoing)
-      page.sending = page.sending || item.first == _channel;
+      page.sending = page.sending || item.channel == _channel;
     page.sent = _sent;
     page.failed = _failed;
     IPCStruct::copy_text(page.error, sizeof(page.error), _error);
@@ -548,31 +711,56 @@ class ChatService {
       page.items[page.size++] = _feed.messages()[i];
   }
 
+  // The address of a picture that is on screen.
+  std::string picture(int64_t message, size_t index) const {
+    std::scoped_lock lock(_mutex);
+    return _feed.picture(message, index);
+  }
+
   // One request at most. Returns false when there was nothing to do.
   bool step() {
+    std::string reason;
+    const bool busy = stepScreenshot(reason) || stepMessages(reason);
+    if (!reason.empty() && _lost) _lost(reason);  // with nothing locked
+    return busy;
+  }
+
+ private:
+  bool stepMessages(std::string &lost) {
     enum class Job { None, Send, Older, Latest, Newer } job = Job::None;
     std::string authorization, path, body;
     int64_t channel, now = _clock();
+    uint32_t number = 0;
     {
       std::scoped_lock lock(_mutex);
       if (_active && now - _asked_at > idle_ms) _active = false;
       if (now < _next_try || _authorization.empty()) return false;
       if (_outgoing.empty() && !_channel) return false;
-      channel = _outgoing.empty() ? _channel : _outgoing.front().first;
+      channel = _outgoing.empty() ? _channel : _outgoing.front().channel;
       authorization = _authorization;
       path = "channels/" + std::to_string(channel) + "/messages";
       const std::string limit =
           "?limit=" + std::to_string(ChatFeed::requested);
       if (!_outgoing.empty()) {
         job = Job::Send;
-        rapidjson::StringBuffer buffer;
-        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-        writer.StartObject();
-        writer.Key("content");
-        const std::string &text = _outgoing.front().second;
-        writer.String(text.c_str(), text.size());
-        writer.EndObject();
-        body.assign(buffer.GetString(), buffer.GetSize());
+        const Outgoing &message = _outgoing.front();
+        number = message.number;
+        body = json([&](auto &writer) {
+          writer.Key("content");
+          writer.String(message.text.c_str(), message.text.size());
+          if (message.uploaded.empty()) return;
+          writer.Key("attachments");
+          writer.StartArray();
+          writer.StartObject();
+          writer.Key("id");
+          writer.String("0");
+          writer.Key("filename");
+          writer.String(_screenshots.name(message.screenshot).c_str());
+          writer.Key("uploaded_filename");
+          writer.String(message.uploaded.c_str());
+          writer.EndObject();
+          writer.EndArray();
+        });
       } else if (!_active) {
         return false;
       } else if (_refresh || !_loaded) {
@@ -611,19 +799,20 @@ class ChatService {
       return true;
     }
     if (job == Job::Send) {
-      if (!_outgoing.empty()) _outgoing.pop_front();
+      // Signed out in the meantime: the one that waits now is another.
+      if (_outgoing.empty() || _outgoing.front().number != number) return true;
+      if (!good) {
+        const bool picture = !_outgoing.front().screenshot.empty();
+        lost = fail(channel, explain(reply, picture ? What::Picture : What::Words));
+        return true;
+      }
+      _outgoing.pop_front();
       if (!shown) return true;
       ++_version;
-      if (good) {
-        ++_sent;
-        rapidjson::Document document;
-        document.Parse(reply.text.data(), reply.text.size());
-        if (!document.HasParseError()) _feed.add(document, _self);
-      } else {
-        ++_failed;
-        _outgoing.clear();  // the order would be lost
-        _error = explain(reply, true);
-      }
+      ++_sent;
+      rapidjson::Document document;
+      document.Parse(reply.text.data(), reply.text.size());
+      if (!document.HasParseError()) _feed.add(document, _self);
       return true;
     }
     if (!good) {
@@ -631,7 +820,7 @@ class ChatService {
       if (job == Job::Latest || !_loaded) {
         // Without permission it is useless to insist.
         _retry_error = reply.status < 400 || reply.status >= 500;
-        _error = explain(reply, false);
+        _error = explain(reply, What::Reading);
         _refresh = true;
       }
       _synced_at = now;
@@ -663,19 +852,33 @@ class ChatService {
     return true;
   }
 
- private:
   static constexpr int64_t idle_ms = 15000, safety_ms = 20000,
                            often_ms = 5000;
 
+  // On its way to Discord. A screenshot first goes to the place that Discord
+  // says, and then a message tells what it is called there.
+  struct Outgoing {
+    int64_t channel = 0;
+    uint32_t number = 0;
+    std::string text, screenshot;
+    std::string address, name;  // where it goes, until it is there
+    std::string uploaded;       // the name, when it is
+    int failures = 0;
+  };
+  enum class What { Reading, Words, Picture };
+
   const Fetch _fetch;
   const Clock _clock;
+  const Screenshots _screenshots;
+  std::function<void(const std::string &reason)> _lost;
   std::atomic<bool> _active{false};
   mutable std::mutex _mutex;  // never held during a request
 
   std::string _authorization;  // secret: never in a log
   int64_t _self = 0, _channel = 0;
   ChatFeed _feed;
-  std::deque<std::pair<int64_t, std::string>> _outgoing;
+  std::deque<Outgoing> _outgoing;
+  uint32_t _written = 0;
   std::string _error;
   bool _loaded = false, _at_start = false, _want_older = false;
   bool _refresh = false, _retry_error = true;
@@ -683,17 +886,126 @@ class ChatService {
   int64_t _safety = safety_ms;
   uint32_t _version = 1, _sent = 0, _failed = 0;
 
-  static std::string explain(const Reply &reply, bool sending) {
+  template <typename Fill>
+  static std::string json(const Fill &fill) {
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    writer.StartObject();
+    fill(writer);
+    writer.EndObject();
+    return {buffer.GetString(), buffer.GetSize()};
+  }
+
+  // The first one did not leave, and those after it stay here too: the order
+  // would be lost. Returns the reason when nobody is there to read it.
+  std::string fail(int64_t channel, const std::string &reason) {
+    _outgoing.clear();
+    ++_version;
+    ++_failed;
+    if (channel == _channel) _error = reason;
+    // The screen asks four times per second.
+    return _channel && _clock() - _asked_at < 2000 ? "" : reason;
+  }
+
+  // One request for the screenshot that is waiting: the first asks where it
+  // goes, the second takes it there. False when there is none, or it is there.
+  bool stepScreenshot(std::string &lost) {
+    Outgoing message;
+    std::string authorization;
+    {
+      std::scoped_lock lock(_mutex);
+      if (_clock() < _next_try || _authorization.empty() ||
+          _outgoing.empty() || _outgoing.front().screenshot.empty() ||
+          !_outgoing.front().uploaded.empty())
+        return false;
+      message = _outgoing.front();
+      authorization = _authorization;
+    }
+    const bool asking = message.address.empty();
+    const size_t size =
+        _screenshots.size ? _screenshots.size(message.screenshot) : 0;
+    Reply reply;
+    if (size && asking) {
+      const std::string body = json([&](auto &writer) {
+        writer.Key("files");
+        writer.StartArray();
+        writer.StartObject();
+        writer.Key("id");
+        writer.String("0");
+        writer.Key("filename");
+        writer.String(_screenshots.name(message.screenshot).c_str());
+        writer.Key("file_size");
+        writer.Uint64(size);
+        writer.EndObject();
+        writer.EndArray();
+      });
+      reply = _fetch(
+          authorization, "POST",
+          "channels/" + std::to_string(message.channel) + "/attachments", body);
+    } else if (size) {
+      reply = _screenshots.upload(message.address, message.screenshot);
+    }
+
+    std::scoped_lock lock(_mutex);
+    // Signed out in the meantime.
+    if (_outgoing.empty() || _outgoing.front().number != message.number)
+      return true;
+    Outgoing &item = _outgoing.front();
+    const bool good = reply.status >= 200 && reply.status < 300;
+    if (good && !asking) {
+      item.uploaded = item.name;
+      return true;
+    }
+    if (good && place(reply.text, item)) return true;
+    if (size && reply.status == 429) {
+      _next_try = _clock() + std::clamp(reply.retry_ms, 1000, 60000);
+      return true;
+    }
+    // The network was interrupted: once more, from the beginning.
+    if (size && !asking && !item.failures++) {
+      item.address.clear();
+      _next_try = _clock() + 1000;
+      return true;
+    }
+    lost = fail(item.channel,
+                !size ? tr("This screenshot is not there any more.")
+                : asking && !good
+                    ? explain(reply, What::Picture)
+                    : tr("Screenshot not sent: check the connection."));
+    return true;
+  }
+
+  // Where Discord wants the file. The address is worth as a key: never in a log.
+  static bool place(const std::string &json, Outgoing &message) {
+    rapidjson::Document document;
+    document.Parse(json.data(), json.size());
+    if (document.HasParseError()) return false;
+    const auto *list = ChatFeed::member(document, "attachments");
+    if (!list || !list->IsArray() || list->Empty()) return false;
+    message.address = ChatFeed::text((*list)[0], "upload_url");
+    message.name = ChatFeed::text((*list)[0], "upload_filename");
+    if (!message.name.empty() && message.address.compare(0, 8, "https://") == 0)
+      return true;
+    message.address.clear();
+    return false;
+  }
+
+  static std::string explain(const Reply &reply, What what) {
+    const bool sending = what != What::Reading;
+    const bool picture = what == What::Picture;
     if (sending && reply.text.find("captcha") != std::string::npos)
       return tr("Discord asks for a check: send this message from your phone.");
     if (reply.status == 401) return tr("Your sign-in expired: sign in again.");
     if (reply.status == 403)
-      return sending ? tr("You are not allowed to write here.")
-                     : tr("You are not allowed to read this channel.");
+      return picture   ? tr("You are not allowed to send pictures here.")
+             : sending ? tr("You are not allowed to write here.")
+                       : tr("You are not allowed to read this channel.");
     if (reply.status == 404) return tr("This channel does not exist any more.");
-    if (reply.status == 400) return tr("Discord does not accept this message.");
-    return sending ? tr("Message not sent: check the connection.")
-                   : tr("Messages not loaded: trying again soon.");
+    if (reply.status == 400 || reply.status == 413)
+      return tr("Discord does not accept this message.");
+    return picture   ? tr("Screenshot not sent: check the connection.")
+           : sending ? tr("Message not sent: check the connection.")
+                     : tr("Messages not loaded: trying again soon.");
   }
 };
 
@@ -841,9 +1153,13 @@ class ChannelAccess {
 };
 
 // Private chats, the most recent first. From GET /users/@me/channels.
+// people: who is in them. Private calls only tell the number of a person.
+using People = std::map<int64_t, IPCStruct::DiscordUser>;
+constexpr size_t most_people = 400;
+
 inline bool parse_direct_messages(const std::string &json,
                                   std::vector<IPCStruct::DiscordChannel> &out,
-                                  size_t limit) {
+                                  size_t limit, People *known = nullptr) {
   using Type = IPCStruct::DiscordChannelType;
   if (json.size() > 700 * 1024) return false;  // too much for our memory
   rapidjson::Document document;
@@ -862,6 +1178,10 @@ inline bool parse_direct_messages(const std::string &json,
     const auto *people = ChatFeed::member(item, "recipients");
     if (people && people->IsArray())
       for (const auto &person : people->GetArray()) {
+        const int64_t who = ChatFeed::id(person, "id");
+        if (known && who > 0 && (known->count(who) || known->size() < most_people))
+          (*known)[who] = IPCStruct::create_discord_user(
+              who, ChatFeed::name(person), ChatFeed::text(person, "avatar"));
         if (kind == Type::DM) {
           user = ChatFeed::id(person, "id");
           icon = ChatFeed::text(person, "avatar");

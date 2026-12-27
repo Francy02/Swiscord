@@ -113,10 +113,45 @@ class SwiscordClient : public DiscordClient {
   std::map<int64_t, Roles> _roles;  // ours, by server
   Alerts::CallCues _call_cues;
   Alerts::Limiter _alert_limiter;
-  IPCStruct::Notice _notice{};
+  int64_t _seen_at = -1;  // the last time the app or the panel asked for news
   // Outside a call nobody else has the audio output.
   std::shared_ptr<SwiscordAudioPlayer> _sound_player;
   int64_t _sound_until = 0;
+
+  // The calls of the private chats.
+  PrivateCalls *_calls = nullptr;  // lives longer than the client
+  People _people;                  // who is in those chats
+  int64_t _direct_asked = -1;
+  int64_t _dialing = 0;  // where the phones will ring as soon as we are in
+  bool _dial_waiting = false;  // Discord has not said yet if it can ring
+  bool _call_answered = false;
+  IPCStruct::IncomingCall _incoming{};
+  int64_t _call_asked_until = -1;  // is the call we were in still there?
+  static constexpr int ring_every = 2400;  // the sound lasts 1.9 s
+  int64_t _ring_until = -1, _ring_next = -1, _calling_next = -1;
+  int64_t _tell_next = -1;
+  int64_t _calling_until = -1;  // their phones, if Discord never lists them
+  // "started a call": told only if the phone does not ring.
+  struct LateNotice {
+    int64_t at = -1;
+    Alerts::Mention mention;
+  } _late;
+
+  static SleepyDiscord::Snowflake<SleepyDiscord::Server> serverOf(int64_t id);
+  static bool isDirect(int64_t serverId) {
+    return serverId == IPCStruct::direct_messages;
+  }
+  void onCallEvent(const std::string &message) override;
+  void endCall(int64_t channel);
+  int64_t ownVoice() const;
+  void updateIncoming();
+  void tellCall();
+  void hushCall();
+  void knowPeople();
+  IPCStruct::DiscordUser person(int64_t user) const;
+  IPCStruct::DiscordChannel directChannel(int64_t channel) const;
+  void tickCalls();
+  void showMention(const Alerts::Mention &mention);
 
   void onMessageEvent(const std::string &message) override;
   bool haveRole(int64_t serverId, const std::vector<int64_t> &wanted);
@@ -124,6 +159,8 @@ class SwiscordClient : public DiscordClient {
                 uint32_t old_flags);
   // From any thread.
   void cue(Sound sound, int delay_ms = 0);
+  // The app or the panel is open: whatever happens can already be seen there.
+  bool onScreen() const;
   // With its sound, also when it cannot be shown.
   void notice(Sound sound, const std::string &title, const std::string &text,
               int duration_ms, int64_t user, const std::string &avatar);
@@ -204,6 +241,8 @@ class SwiscordClient : public DiscordClient {
 
   void startConnection() override;
   void tick();
+  // The game is on its way to who is watching.
+  bool streaming() const { return _go_live_game; }
 
   inline bool isConnected() const { return _ready && connection != nullptr; }
 
@@ -214,7 +253,12 @@ class SwiscordClient : public DiscordClient {
     _start_waiting = false;
     _token = "";
     _direct.clear();
-    _direct_until = -1;
+    _people.clear();
+    _direct_until = _direct_asked = -1;
+    if (_incoming.channel.id) hushCall();
+    _incoming = {};
+    _late = {};
+    if (_calls) _calls->forget();
     if (_chat) _chat->forget();
     if (_notices) _notices->forget();
     if (_settings) {
@@ -231,6 +275,13 @@ class SwiscordClient : public DiscordClient {
 
   void joinVoiceChannel(int64_t serverId, int64_t channelId);
 
+  // Enters and makes the others' phones ring, unless they are already there.
+  void callPrivateChat(int64_t channelId);
+  void declineCall(int64_t channelId);
+  // That chat is in front of the user: is there a call from before we connected?
+  void lookForCall(int64_t channelId);
+  void setCalls(PrivateCalls *calls) { _calls = calls; }
+
   inline bool isConnectedVoiceChannel() const {
     return _current_voice_connection != nullptr;
   }
@@ -241,6 +292,8 @@ class SwiscordClient : public DiscordClient {
 
   void setSelfVoiceMode(const IPCStruct::SelfVoiceMode &mode);
   void setNotices(NoticeService *notices);
+  // A message of ours did not leave, and its chat is closed.
+  void messageLost(const std::string &reason);
   void setOptions(const IPCStruct::Options &options);
 
   inline SwiscordSettings &getSettings() { return *_settings; }

@@ -82,9 +82,17 @@ namespace SleepyDiscord {
 		std::string streamKey;
 		std::string rtcServerID;
 
+		// A private call has no server, only its channel.
+		inline bool isPrivate() const { return serverID.string().empty(); }
+
 		// server_id used on the voice websocket.
 		inline const std::string& signalingServerID() const {
-			return goLive ? rtcServerID : serverID.string();
+			return goLive ? rtcServerID : isPrivate() ? channelID.string() : serverID.string();
+		}
+
+		// How the Gateway wants the server written.
+		static inline std::string guildField(const Snowflake<Server>& server) {
+			return server.string().empty() ? "null" : "\"" + server.string() + "\"";
 		}
 
 		// Channel naming the DAVE group: streams use rtc_server_id - 1.
@@ -303,9 +311,15 @@ namespace SleepyDiscord {
 			std::atomic<uint32_t> encryptUs{0}, sendUs{0}; // totals
 			// Lost (as reported by the server), asked again, sent again, unreadable feedback.
 			std::atomic<uint32_t> lost{0}, requested{0}, resent{0}, unreadable{0};
+			// When the packets reached the server: the longest silence since the last
+			// time it was read, and how many never did.
+			mutable std::atomic<uint32_t> silenceMs{0};
+			std::atomic<uint32_t> missing{0};
+			int64_t lastArrival = 0; // in units of 250 us, by the server's clock
 		};
 		inline const MediaStats& getMediaStats() const { return *mediaStats; }
 		void watchMediaFeedback();
+		static void readArrivals(MediaStats& stats, const uint8_t* packet, std::size_t length);
 
 		inline std::map<int64_t, uint32_t> copyUserSSRCs() {
 		  std::lock_guard<std::mutex> lock(ssrcLock);
@@ -329,6 +343,8 @@ namespace SleepyDiscord {
 		void processBinaryMessage(const uint8_t *message, size_t length) override;
 		void processCloseCode(const int16_t code) override;
 		void enableAudioIfReady();
+		void waitForOthers();
+		void enterAlone();
 		void notifyCryptoState(unsigned int opcode);
 		void failEncryption();
 		std::string leaveMessage() const;
@@ -376,6 +392,9 @@ namespace SleepyDiscord {
 		uint32_t rtxSSRC = 0;
 		uint16_t port;
 		Timer heart;
+		Timer aloneTimer;
+		bool enteredAlone = false;
+		uint64_t keepAlives = 0;
 		State state = State::NOT_CONNECTED;
 		int16_t numOfPacketsSent = 0;
 		std::unique_ptr<BaseAudioSource> audioSource;

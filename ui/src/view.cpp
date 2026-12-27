@@ -39,6 +39,8 @@ constexpr Color focus_color{255, 140, 138};
 
 constexpr float rail_width = 72;
 constexpr float top_bar = 48, account_height = 60, hints_height = 24;
+constexpr float writing_left = 84;  // the words, after pictures and GIFs
+constexpr float keyboard_height = 238;
 
 Color faded(Color color, float alpha) {
   color.a = static_cast<uint8_t>(color.a * alpha);
@@ -114,21 +116,54 @@ std::string clock_text(int64_t seconds) {
   return Language::clock(t.tm_hour, t.tm_min);
 }
 
-std::string day_text(int64_t seconds, int64_t now) {
-  const int64_t day = day_of(seconds);
+std::string day_name(int64_t day, int64_t now) {
   if (day == day_of(now)) return tr("Today");
   if (day == day_of(now - 86400)) return tr("Yesterday");
   return Language::date(day % 100, day / 100 % 100, day / 10000);
 }
 
-// ---- which button does what
+std::string day_text(int64_t seconds, int64_t now) {
+  return day_name(day_of(seconds), now);
+}
+
+// ---- the name of a screenshot: the album it is in and when it was taken,
+// where the console was
+
+int64_t shot_part(const std::string &id, size_t from, size_t count) {
+  return std::strtoll(id.substr(from, count).c_str(), nullptr, 10);
+}
+int64_t shot_number(const std::string &id) {
+  return shot_part(id, 1, 16) * 2 + shot_part(id, 0, 1);
+}
+int64_t shot_day(const std::string &id) { return shot_part(id, 1, 8); }
+std::string shot_time(const std::string &id) {
+  return Language::clock(static_cast<int>(shot_part(id, 9, 2)),
+                         static_cast<int>(shot_part(id, 11, 2)));
+}
+
+// A number for the canvas, which knows what changed by it.
+int64_t gif_number(const std::string &address) {
+  uint64_t number = 14695981039346656037u;
+  for (const char letter : address)
+    number = (number ^ static_cast<unsigned char>(letter)) * 1099511628211u;
+  return static_cast<int64_t>(number >> 2 | 1);
+}
+
+std::string trimmed(const std::string &text) {
+  const size_t first = text.find_first_not_of(" \n");
+  if (first == std::string::npos) return "";
+  return text.substr(first, text.find_last_not_of(" \n") - first + 1);
+}
+
+// ---- which button does what. Those without a name do nothing now.
 
 std::string hints(
     std::initializer_list<std::pair<const char *, const char *>> keys) {
   std::string out;
   for (const auto &key : keys)
-    out += (out.empty() ? "" : "    ") + std::string(key.first) + " " +
-           key.second;
+    if (key.second)
+      out += (out.empty() ? "" : "    ") + std::string(key.first) + " " +
+             key.second;
   return out;
 }
 
@@ -143,6 +178,10 @@ Color tile_color(int64_t id) {
 // ---------------------------------------------------------------- focus
 
 bool View::allowed(Group group) const {
+  if (_card.channel) return group == Group::Card;
+  if (_viewer.message) return group == Group::Viewer;
+  if (_album) return group == Group::Album || group == Group::Leave;
+  if (_gifs && !_typing) return group == Group::Gifs || group == Group::Leave;
   if (_popup_user) return group == Group::Popup;
   if (_settings) return group == Group::Settings;
   if (_typing) return group == Group::Keys;
@@ -177,9 +216,38 @@ void View::focusOn(const Id &id, bool scroll) {
   Scroll &s = list->second;
   const float margin = 10;
   if (target->rect.y - margin < s.view.y)
-    s.offset -= s.view.y - (target->rect.y - margin);
+    roll(s, target->rect.y - margin - s.view.y);
   else if (target->rect.bottom() + margin > s.view.bottom())
-    s.offset += target->rect.bottom() + margin - s.view.bottom();
+    roll(s, target->rect.bottom() + margin - s.view.bottom());
+}
+
+// Never beyond the ends, not even for one frame: the list would jump there and
+// back as long as somebody pushes.
+void View::roll(Scroll &list, float by) {
+  list.offset = std::clamp(list.offset + by, 0.f,
+                           std::max(0.f, list.content - list.view.h));
+}
+
+// With the stick the focus follows what is on screen: A must never choose
+// something that went out of sight.
+void View::rollFocus(Group group, float by) {
+  Scroll &s = _scroll[group];
+  const float before = s.offset;
+  roll(s, by);
+  const Item *from = item(_focus);
+  if (!from || _focus.group != group || group == Group::Chat) return;
+  const Item *best = nullptr;
+  const auto far = [from](const Item &entry) {  // in the same column, if it can
+    return std::fabs(entry.rect.cy() - from->rect.cy()) +
+           std::fabs(entry.rect.cx() - from->rect.cx()) / 100;
+  };
+  for (const auto &entry : _items) {
+    const float y = entry.rect.cy() - (s.offset - before);
+    if (entry.id.group != group || y <= s.view.y || y >= s.view.bottom())
+      continue;
+    if (!best || far(entry) < far(*best)) best = &entry;
+  }
+  if (best && !(best->id == _focus)) focusOn(best->id, false);
 }
 
 void View::navigate(int dx, int dy) {
@@ -257,40 +325,71 @@ void View::handleInput() {
 
   const Item *current = item(_focus);
   const bool on_slider = current && current->slider;
-  // The messages scroll, and at the end the box to write is reached.
-  bool up = _in.up, down = _in.down;
-  if (_chat && allowed(Group::Chat)) {
-    const auto list = _scroll.find(Group::Chat);
-    if (list != _scroll.end()) {
-      Scroll &s = list->second;
-      const float page = s.view.h * 0.8f, most = s.content - s.view.h;
-      const bool here = _focus.group == Group::Chat;
-      if (_focus.group == Group::Write && up && item({Group::Chat, 1})) {
-        focusOn({Group::Chat, 1}, false);
-        s.offset -= 90;
-        up = false;
-      } else if (here && up) {
-        s.offset -= 90;
-        up = false;
-      } else if (here && down) {
-        if (s.offset < most - 2)
-          s.offset += 90;
-        else
-          focusOn({Group::Write, 1}, false);
-        down = false;
-      }
-      if (_panel && _in.l) s.offset -= page;
-      if (_panel && _in.r) s.offset += page;
+  if (_viewer.message && allowed(Group::Viewer)) {
+    handleViewer();
+    return;
+  }
+  bool up = _in.up, down = _in.down, left = _in.left, right = _in.right;
+  const float elapsed =
+      static_cast<float>(std::clamp(_time - _last_time, 0., 0.05));
+  const Group over = _album ? Group::Album : _gifs ? Group::Gifs : Group::None;
+  if (over != Group::None && allowed(over) && (_in.l || _in.r))
+    rollFocus(over, _scroll[over].view.h * (_in.r ? 0.85f : -0.85f));
+  const auto messages = _scroll.find(Group::Chat);
+  if (_chat && allowed(Group::Chat) && messages != _scroll.end()) {
+    Scroll &s = messages->second;
+    const bool writing = _focus.group == Group::Write;
+    if (writing && _focus.key != 4 && up && item({Group::Chat, 1})) {
+      focusOn({Group::Chat, 1}, false);
+      _picked = {};
+    }
+    // Nothing is under the box: the focus must not run to the buttons aside.
+    // From the top of the screen it goes to the words.
+    if (writing && down) {
+      if (_focus.key == 3 || _focus.key == 4) focusOn({Group::Write, 1}, false);
+      down = false;
+    }
+    // Pictures and GIFs are inside the box: one after the other.
+    if (writing && ((left && _focus.key == 1) || (right && _focus.key == 5))) {
+      focusOn({Group::Write, 6}, false);
+      left = right = false;
+    }
+    if (_focus.group == Group::Chat) {
+      if (up) walkChat(0, -1);
+      if (down) walkChat(0, 1);
+      if (left && walkChat(-1, 0)) left = false;
+      if (right && walkChat(1, 0)) right = false;
+      up = down = false;
+    }
+    // In the app L and R change server, unless we are reading.
+    if (_panel || writing || _focus.group == Group::Chat) {
+      if (_in.l) s.offset -= s.view.h * 0.8f;
+      if (_in.r) s.offset += s.view.h * 0.8f;
+      _in.l = _in.r = false;
     }
   }
   if (up) navigate(0, -1);
+  // From the GIFs to the box, not to the arrow beside it.
+  if (up && _gifs && _focus == Id{Group::Leave, 1})
+    focusOn({Group::Leave, 2});
   if (down) navigate(0, 1);
   if (on_slider) {
-    _slider_left = _in.left;
-    _slider_right = _in.right;
+    _slider_left = left;
+    _slider_right = right;
   } else {
-    if (_in.left) navigate(-1, 0);
-    if (_in.right) navigate(1, 0);
+    if (left) navigate(-1, 0);
+    if (right) navigate(1, 0);
+  }
+  // Slowly to read, all the way for a long conversation.
+  if (_in.ry != 0) {
+    const Group group = over != Group::None ? over
+                        : _chat && (_panel || _focus.group == Group::Chat ||
+                                  _focus.group == Group::Write)
+                            ? Group::Chat
+                            : _focus.group;
+    const auto list = _scroll.find(group);
+    if (list != _scroll.end() && allowed(group))
+      rollFocus(group, _in.ry * (300 + 2700 * std::fabs(_in.ry)) * elapsed);
   }
   if (_in.a && item(_focus) && allowed(_focus.group)) _activated = _focus;
 
@@ -304,7 +403,7 @@ void View::handleInput() {
       _touch_id = {};
       _touch_scroll = Group::None;
       for (const auto &entry : _items)
-        if (entry.visible && allowed(entry.id.group) &&
+        if (entry.visible && allowed(entry.id.group) && !cardTooNew() &&
             entry.rect.has(_in.tx, _in.ty))
           _touch_id = entry.id;
       for (const auto &list : _scroll)
@@ -315,21 +414,81 @@ void View::handleInput() {
     if (std::fabs(_in.ty - _touch_y) > 12 && !(touched && touched->slider))
       _dragged = true;
     if (_dragged && _touch_scroll != Group::None)
-      _scroll[_touch_scroll].offset -= _in.ty - _last_y;
+      roll(_scroll[_touch_scroll], _last_y - _in.ty);
     _last_y = _in.ty;
     if (touched && touched->slider) focusOn(_touch_id, false);
   } else if (_touching && !_dragged) {
     if (_touch_id.group != Group::None) {
       const Item *touched = item(_touch_id);
-      if (touched && !touched->slider) {
+      if (touched && !touched->slider && allowed(_touch_id.group)) {
         focusOn(_touch_id, false);
         _activated = _touch_id;
       }
-    } else if (_popup_user && !_popup_rect.has(_touch_x, _touch_y)) {
+    } else if (!_card.channel && _popup_user &&
+               !_popup_rect.has(_touch_x, _touch_y)) {
       _popup_user = 0;
     }
   }
   _touching = _in.touching;
+}
+
+// The one that is chosen, if it did not go out of sight.
+const View::Shot *View::picked() const {
+  for (const Shot &shot : _shots)
+    if (shot.same(_picked)) return &shot;
+  return nullptr;
+}
+
+// In the messages up and down go from picture to picture, and scroll where
+// there are none. After the last message comes the box to write.
+// Returns false when it did nothing.
+bool View::walkChat(int dx, int dy) {
+  Scroll &s = _scroll[Group::Chat];
+  const Shot *now = picked();
+  const Shot *next = nullptr;
+  float best = 0, best_side = 0;
+  for (const Shot &shot : _shots) {
+    const Rect &at = shot.place;
+    const float seen =
+        std::min(at.bottom(), s.view.bottom()) - std::max(at.y, s.view.y);
+    if (seen < std::min(at.h, s.view.h) / 2) continue;
+    float far = 0, side = 0;
+    if (dx) {  // the others beside it
+      if (!now || at.bottom() <= now->place.y || at.y >= now->place.bottom())
+        continue;
+      far = (at.cx() - now->place.cx()) * dx;
+      if (far <= 1) continue;
+    } else {
+      if (now && (dy > 0 ? at.y < now->place.bottom()
+                         : at.bottom() > now->place.y))
+        continue;
+      far = at.y * dy;
+      side = std::fabs(at.x - (now ? now->place.x : 0));
+    }
+    if (next && (far > best + 1 || (far > best - 1 && side >= best_side)))
+      continue;
+    next = &shot;
+    best = far;
+    best_side = side;
+  }
+  if (next) {
+    _picked = *next;
+    constexpr float margin = 12;
+    const Rect &at = next->place;
+    if (at.y - margin < s.view.y)
+      s.offset -= s.view.y - (at.y - margin);
+    else if (at.bottom() + margin > s.view.bottom())
+      s.offset += at.bottom() + margin - s.view.bottom();
+    return true;
+  }
+  if (dx) return false;
+  if (dy > 0 && s.offset >= s.content - s.view.h - 2) {
+    _picked = {};
+    focusOn({Group::Write, 1}, false);
+  } else {
+    s.offset += 90.f * dy;
+  }
+  return true;
 }
 
 void View::beginScroll(Group group, const Rect &view) {
@@ -449,11 +608,15 @@ void View::toast(const std::string &text) {
 void View::drawToast() {
   if (_time >= _toast_until) return;
   const float left = _panel ? rail_width : rail_width + _side;
-  const std::string text = fit(_toast, 16, width - left - 56);
-  const float w = _c.measure(text, 16) + 40;
-  const Rect box{left + (width - left - w) / 2, 64, w, 44};
+  // In the panel a long one takes more lines.
+  const auto lines = wrap(_toast, 16, width - left - 56);
+  float w = 0;
+  for (const auto &line : lines) w = std::max(w, _c.measure(line, 16));
+  w += 40;
+  const Rect box{left + (width - left - w) / 2, 64, w, 24 + 20.f * lines.size()};
   _c.fill(box, floating, 8);
-  _c.text(box.x + 20, box.y + 12, text, 16, normal);
+  for (size_t i = 0; i < lines.size(); ++i)
+    _c.text(box.x + 20, box.y + 12 + 20 * i, lines[i], 16, normal);
 }
 
 // ---------------------------------------------------------------- data
@@ -462,6 +625,32 @@ bool View::inCall() const {
   const auto state = now().voice.state;
   return state == VoiceState::Connected || state == VoiceState::Connecting ||
          state == VoiceState::Reconnecting;
+}
+
+bool View::callIn(int64_t channel) const {
+  const auto &calls = now().calls;
+  const size_t size = std::min(calls.size, std::size(calls.items));
+  return channel && std::count(calls.items, calls.items + size, channel) > 0;
+}
+
+bool View::alone() const {
+  const auto &voice = now().voice;
+  if (voice.state != VoiceState::Connected ||
+      voice.channel.serverId != IPCStruct::direct_messages)
+    return false;
+  const auto &all = now().members;
+  for (size_t i = 0; i < std::min(all.size, std::size(all.items)); ++i)
+    if (all.items[i].channelId == voice.channel.id &&
+        !isSelf(all.items[i].user.id) &&
+        !(all.items[i].flags & Flag::Ringing))
+      return false;
+  return true;
+}
+
+const IPCStruct::DiscordChannel *View::channel(int64_t id) const {
+  for (const auto &entry : _m->channels)
+    if (entry.id == id) return &entry;
+  return nullptr;
 }
 
 const IPCStruct::DiscordServer *View::server(int64_t id) const {
@@ -477,6 +666,7 @@ std::vector<IPCStruct::DiscordMember> View::membersOf(int64_t channel) const {
     if (channel && all.items[i].channelId == channel)
       list.push_back(all.items[i]);
   std::sort(list.begin(), list.end(), [](const auto &a, const auto &b) {
+    if ((a.flags ^ b.flags) & Flag::Ringing) return !(a.flags & Flag::Ringing);
     const std::string x = upper(a.user.name), y = upper(b.user.name);
     return x != y ? x < y : a.user.id < b.user.id;
   });
@@ -543,6 +733,11 @@ void View::closeChat() {
   _laid.reset();
   _rows.clear();
   _wrapped.clear();
+  _shots.clear();
+  _picked = {};
+  _viewer = {};
+  if (_album) closeAlbum();
+  if (_gifs) closeGifs();
   // Its place belongs to something else now.
   _scroll.erase(Group::Chat);
 }
@@ -618,6 +813,12 @@ void View::drawServers() {
     ring(id, box, radius);
     _c.fill(box, open || hot ? accent : chat, radius);
     _c.icon(Icon::Logo, box.grow(-10), open || hot ? white : normal);
+    if (inCall() && now().voice.channel.serverId == direct) {
+      const Rect mark{box.right() - 17, box.y - 4, 22, 22};
+      _c.fill(mark, rail, 11);
+      _c.fill(mark.grow(-3), green, 8);
+      _c.icon(Icon::Phone, mark.grow(-5), white);
+    }
     badge(box.right() + 4, box.bottom() - 6, calls(direct, 0), rail);
     _c.fill({box.x + 8, y + 55, 32, 2}, selected, 1);
     y += 64;
@@ -672,6 +873,8 @@ void View::drawMember(const IPCStruct::DiscordMember &member, const Rect &row) {
     _c.fill(face.grow(1), focused(id) ? hover : sidebar, 14);
   }
   avatar(member.user, face);
+  const bool ringing = member.flags & Flag::Ringing;
+  if (ringing) _c.fill(face, faded(focused(id) ? hover : sidebar, 0.6f), 13);
 
   float right = row.right() - 6;
   const auto badge = [&](Icon icon, Color color) {
@@ -683,6 +886,7 @@ void View::drawMember(const IPCStruct::DiscordMember &member, const Rect &row) {
     _c.fill({right, row.cy() - 9, 44, 18}, red, 9);
     centered("LIVE", right + 22, row.cy() - 8, 12, white, Font::Bold);
   }
+  if (ringing) badge(Icon::Phone, muted_text);
   if (member.flags & Flag::Deafened) badge(Icon::HeadsetOff, muted_text);
   if (member.flags & Flag::Muted) badge(Icon::MicOff, muted_text);
   if (!isSelf(member.user.id) && volumeOf(member) <= 0)
@@ -863,27 +1067,45 @@ void View::drawDirect(const IPCStruct::DiscordChannel &entry, float &y) {
   ring(id, row, 4);
   const bool open = _chat == entry.id;
   if (open || focused(id)) _c.fill(row, open ? selected : hover, 4);
-  const Rect face{row.x + 8, row.cy() - 16, 32, 32};
-  if (entry.type == ChannelType::DM) {
-    IPCStruct::DiscordUser user{};
-    user.id = entry.userId;
-    std::memcpy(user.avatar, entry.icon, sizeof(user.avatar));
-    avatar(user, face);
-  } else if (!entry.icon[0] ||
-             !_c.picture({Picture::Kind::Group, entry.id, entry.icon}, face,
-                         16)) {
-    _c.fill(face, green, 16);
-    centered(initials(entry.name), face.cx(), face.cy() - 9, 13, white,
-             Font::Bold);
-  }
+  const Rect picture{row.x + 8, row.cy() - 16, 32, 32};
+  face(entry, picture);
   const uint32_t count = calls(0, entry.id);
-  const float space =
+  float space =
       badge(row.right() - 8, row.cy(), count,
             open ? selected : focused(id) ? hover : sidebar);
-  _c.text(face.right() + 12, row.cy() - 11,
-          fit(entry.name, 17, row.right() - face.right() - 24 - space), 17,
-          open || focused(id) || count ? header : muted_text);
+  const bool calling = inCall(entry.id) || callIn(entry.id);
+  if (calling) {
+    _c.icon(Icon::Phone, {row.right() - 26 - space, row.cy() - 9, 18, 18},
+            green_text);
+    space += 24;
+  }
+  _c.text(picture.right() + 12, row.cy() - 11,
+          fit(entry.name, 17, row.right() - picture.right() - 24 - space), 17,
+          open || focused(id) || count || calling ? header : muted_text);
   y += 46;
+  if (!calling) return;
+  for (const auto &member : membersOf(entry.id)) {
+    drawMember(member, {rail_width + 36, y, _side - 48, 34});
+    y += 36;
+  }
+  y += 6;
+}
+
+// The picture of a private chat.
+void View::face(const IPCStruct::DiscordChannel &chat, const Rect &rect) {
+  if (chat.type == ChannelType::DM) {
+    IPCStruct::DiscordUser user{};
+    user.id = chat.userId;
+    std::memcpy(user.avatar, chat.icon, sizeof(user.avatar));
+    avatar(user, rect);
+  } else if (!chat.icon[0] ||
+             !_c.picture({Picture::Kind::Group, chat.id, chat.icon}, rect,
+                         rect.w / 2)) {
+    const int size = static_cast<int>(rect.w * 0.4f);
+    _c.fill(rect, green, rect.w / 2);
+    centered(initials(chat.name), rect.cx(), rect.cy() - size * 0.7f, size,
+             white, Font::Bold);
+  }
 }
 
 void View::drawHints(float y) {
@@ -898,11 +1120,14 @@ void View::drawHints(float y) {
                  : entry.type == ChannelType::SERVER_CATEGORY ? tr("Open/close")
                                                               : tr("Read");
   // The most useful ones, as long as there is room.
+  const char *minus = minusName();
   std::string text = hints({{"A", action}, {"B", tr("Close")}});
   for (const auto &more :
-       {hints({{"A", action}, {"L/R", tr("Servers")}, {"B", tr("Close")}}),
-        hints({{"A", action}, {"Y", tr("Microphone")}, {"L/R", tr("Servers")},
-               {"B", tr("Close")}})})
+       {hints({{"A", action}, {"−", minus}, {"B", tr("Close")}}),
+        hints({{"A", action}, {"−", minus}, {"L/R", tr("Servers")},
+               {"B", tr("Close")}}),
+        hints({{"A", action}, {"−", minus}, {"Y", tr("Microphone")},
+               {"L/R", tr("Servers")}, {"B", tr("Close")}})})
     if (_c.measure(more, 13) <= _side - 12) text = more;
   centered(text, rail_width + _side / 2, y + 3, 13, muted_text);
 }
@@ -915,8 +1140,8 @@ void View::placeFocus() {
   _placed = true;
   int64_t target = 0;
   for (const auto &entry : _m->channels) {
-    if (entry.type != ChannelType::SERVER_VOICE) continue;
-    if (!target || (inCall() && entry.id == now().voice.channel.id))
+    if (entry.type != ChannelType::SERVER_VOICE && !inCall(entry.id)) continue;
+    if (!target || inCall(entry.id))
       target = entry.id;
   }
   if (!target && (chats() || _server == IPCStruct::direct_messages) &&
@@ -940,7 +1165,9 @@ void View::drawVoicePanel(float bottom) {
     title = std::string(tr("Reconnecting")) + "...";
   } else if (voice.state == VoiceState::Failed) {
     color = red;
-    title = tr("Voice disconnected");
+    title = voice.channel.serverId == IPCStruct::direct_messages
+                ? tr("Private call")
+                : tr("Voice disconnected");
   }
   _c.icon(Icon::Signal, {area.x + 12, area.y + 9, 18, 18}, color);
   _c.text(area.x + 36, area.y + 9, title, 16, color, Font::Bold);
@@ -958,14 +1185,20 @@ void View::drawVoicePanel(float bottom) {
       place = Language::fill(tr("Live - %1"), {place});
     } else if (now().live.state != LiveState::Off && now().live.detail[0]) {
       place = now().live.detail;
+    } else if (alone() && voice.detail[0]) {
+      place = voice.detail;
     }
   }
-  _c.text(area.x + 12, area.y + 32, fit(place, 14, area.w - 60), 14,
-          place_color);
+  const bool failed = voice.state == VoiceState::Failed;
+  if (failed)  // the whole reason: there is nothing to stream
+    paragraph(place, area.x + 12, area.y + 34, area.w - 60, 14, place_color);
+  else
+    _c.text(area.x + 12, area.y + 32, fit(place, 14, area.w - 60), 14,
+            place_color);
   if (iconButton({Group::Voice, 1}, {area.right() - 42, area.y + 11, 34, 34},
-                 voice.state == VoiceState::Failed ? Icon::Close : Icon::Hangup,
-                 normal, {0, 0, 0, 0}, 4))
+                 failed ? Icon::Close : Icon::Hangup, normal, {0, 0, 0, 0}, 4))
     _backend.leave();
+  if (failed) return;
 
   const auto live = now().live.state;
   const bool on = live != LiveState::Off && live != LiveState::Failed;
@@ -1034,16 +1267,22 @@ void View::drawContent() {
     for (const auto &entry : _m->channels)
       if (entry.id == _channel) title = entry.name;
   }
+  const std::string keys =
+      hints({{"A", tr("Select")}, {"−", minusName()}, {"X", tr("Volume")},
+             {"Y", tr("Microphone")}, {"L/R", tr("Servers")},
+             {"+", tr("Close")}});
+  const float keys_x = area.right() - 16 - _c.measure(keys, 13);
   if (!title.empty()) {
-    _c.icon(Icon::Speaker, {area.x + 16, 13, 22, 22}, muted_text);
-    _c.text(area.x + 46, 13, fit(title, 17, 420, Font::Bold), 17, header,
+    const bool direct =
+        calling && now().voice.channel.serverId == IPCStruct::direct_messages;
+    _c.icon(direct ? Icon::Phone : Icon::Speaker, {area.x + 16, 13, 22, 22},
+            muted_text);
+    _c.text(area.x + 46, 13,
+            fit(title, 17, keys_x - 20 - area.x - 46, Font::Bold), 17, header,
             Font::Bold);
   }
   if (!calling) _c.fill({area.x, top_bar - 1, area.w, 1}, divider);
-  const std::string keys =
-      hints({{"A", tr("Select")}, {"X", tr("Volume")}, {"Y", tr("Microphone")},
-             {"L/R", tr("Servers")}, {"+", tr("Close")}});
-  _c.text(area.right() - 16 - _c.measure(keys, 13), 16, keys, 13, muted_text);
+  _c.text(keys_x, 16, keys, 13, muted_text);
 
   const Rect body{area.x, top_bar, area.w, height - top_bar};
   if (calling)
@@ -1123,6 +1362,8 @@ void View::drawTile(const IPCStruct::DiscordMember &member, const Rect &tile) {
   const float size = std::clamp(std::round(tile.h * 0.42f), 40.f, 120.f);
   avatar(member.user,
          {tile.cx() - size / 2, tile.cy() - size / 2 - 4, size, size});
+  const bool ringing = member.flags & Flag::Ringing;
+  if (ringing) _c.fill(tile, {0, 0, 0, 130}, 8);
 
   // Name, with the closed microphone before it as in Discord.
   const bool deaf = member.flags & Flag::Deafened;
@@ -1144,7 +1385,14 @@ void View::drawTile(const IPCStruct::DiscordMember &member, const Rect &tile) {
     centered("LIVE", badge.cx(), badge.y + 3, 13, white, Font::Bold);
   }
   const float volume = volumeOf(member);
-  if (!isSelf(member.user.id) && std::fabs(volume - 1) > 0.004f) {
+  if (ringing) {
+    const std::string label = fit(tr("Calling..."), 13, tile.w - 60, Font::Bold);
+    const Rect badge{tile.x + 10, tile.y + 10,
+                     _c.measure(label, 13, Font::Bold) + 36, 24};
+    _c.fill(badge, {0, 0, 0, 160}, 6);
+    _c.icon(Icon::Phone, {badge.x + 6, badge.y + 4, 16, 16}, green_text);
+    _c.text(badge.x + 27, badge.y + 4, label, 13, white, Font::Bold);
+  } else if (!isSelf(member.user.id) && std::fabs(volume - 1) > 0.004f) {
     const std::string label = volume <= 0 ? tr("Muted") : percent(volume);
     const Rect badge{tile.x + 10, tile.y + 10,
                      _c.measure(label, 13, Font::Bold) + 36, 24};
@@ -1215,6 +1463,9 @@ void View::drawCall(const Rect &area) {
             live.state == LiveState::Failed ? red : on ? green : yellow, 4);
     _c.text(area.cx() - w / 2, height - 103, text, 14,
             live.state == LiveState::Failed ? Color{255, 150, 152} : normal);
+  } else if (alone()) {
+    centered(fit(voice.detail, 15, area.w - 60), area.cx(), height - 104, 15,
+             normal);
   }
   drawControls(area.cx(), height - 72);
 }
@@ -1245,6 +1496,174 @@ void View::drawControls(float cx, float y) {
   if (iconButton({Group::Call, 4}, next(wide), Icon::Hangup, white, red,
                  size / 2))
     _backend.leave();
+}
+
+// ---------------------------------------------------------------- private calls
+
+// A call that comes in goes over anything else, except our own question.
+void View::chooseCard() {
+  using Kind = Card::Kind;
+  Card next;
+  if (_m->loaded && _m->module_ready && now().connected &&
+      now().token_available && !_m->needs_code) {
+    const int64_t ringing = now().incoming.channel.id;
+    if (ringing != _ring_hidden) _ring_hidden = 0;
+    if (ringing && !_ring_hidden) {
+      next = {Kind::Incoming, ringing};
+      _ask_call = 0;
+    } else if (_ask_call && _ask_call == _chat) {
+      next = {Kind::Ask, _ask_call};
+    } else if (_album && !_to_send.empty()) {
+      next = {Kind::Send, _chat};
+    }
+  }
+  if (next.channel != _card.channel || next.kind != _card.kind) {
+    if (!_card.channel) _card_return = _focus;
+    _card = next;
+    _card_at = _time;
+    _focus = next.channel ? Id{Group::Card, 1} : _card_return;
+  }
+  _answer = _card.kind == Kind::Incoming && _card.channel && _in.minus &&
+            !_typing && !cardTooNew();
+  if (!_card.channel) return;
+  _in.x = _in.y = _in.l = _in.r = _in.minus = false;
+  if (_typing) _in.plus = false;
+  if (cardTooNew())
+    _in.a = _in.b = _in.left = _in.right = _in.up = _in.down = false;
+}
+
+void View::drawSendCard() {
+  _c.fill({0, 0, width, height}, {0, 0, 0, 150});
+  const float w = std::min(440.f, width - 32), h = 388;
+  const Rect box{std::round((width - w) / 2), std::round((height - h) / 2), w, h};
+  _c.fill(box, floating, 12);
+  drawScreenshot(_to_send, {std::round(box.cx() - 160), box.y + 24, 320, 180});
+  const std::string place =
+      (_chat_server == IPCStruct::direct_messages ? "@" : "#") + _chat_name;
+  centered(fit(Language::fill(tr("Send to %1?"), {place}), 22, w - 40,
+               Font::Bold),
+           box.cx(), box.y + 218, 22, header, Font::Bold);
+  // What was written in the box leaves with it.
+  std::string words = trimmed(_draft);
+  std::replace(words.begin(), words.end(), '\n', ' ');
+  if (words.empty())
+    words = day_name(shot_day(_to_send), std::time(nullptr)) + "  " +
+            shot_time(_to_send);
+  centered(fit(words, 16, w - 40), box.cx(), box.y + 250, 16, muted_text);
+  const float half = (w - 48 - 12) / 2;
+  const Rect yes{box.x + 24, box.y + 288, half, 48},
+      no{yes.right() + 12, yes.y, half, 48};
+  const bool send = button({Group::Card, 1}, yes, tr("Send"), accent);
+  if (button({Group::Card, 2}, no, tr("Cancel"), selected)) _to_send.clear();
+  centered(hints({{"A", tr("Select")}, {"B", tr("Cancel")}}), box.cx(),
+           box.bottom() - 36, 13, muted_text);
+  if (send) sendScreenshot();
+}
+
+void View::drawCard() {
+  using Kind = Card::Kind;
+  if (_card.kind == Kind::Send) {
+    if (!_to_send.empty()) drawSendCard();
+    return;
+  }
+  const bool incoming = _card.kind == Kind::Incoming;
+  const auto &call = now().incoming;
+  const auto *chat = incoming ? &call.channel : channel(_card.channel);
+  const bool group = chat && chat->type == ChannelType::GROUP_DM;
+  _c.fill({0, 0, width, height}, {0, 0, 0, 150});
+  const float w = std::min(440.f, width - 32), h = 312;
+  const Rect box{std::round((width - w) / 2), std::round((height - h) / 2), w, h};
+  _c.fill(box, floating, 12);
+  const Rect picture{box.cx() - 48, box.y + 26, 96, 96};
+  if (incoming)
+    avatar(call.caller, picture);
+  else if (chat)
+    face(*chat, picture);
+  const std::string name =
+      incoming ? call.caller.name : chat ? chat->name : _chat_name;
+  centered(fit(incoming ? name : Language::fill(tr("Call %1?"), {name}), 22,
+               w - 40, Font::Bold),
+           box.cx(), box.y + 136, 22, header, Font::Bold);
+  const std::string text =
+      inCall() ? tr("You leave the call you are in now.")
+      : !incoming ? tr("It rings on the other side.")
+      : group     ? Language::fill(tr("Is calling in %1"), {chat->name})
+                  : std::string(tr("Incoming call..."));
+  centered(fit(text, 16, w - 40), box.cx(), box.y + 170, 16, muted_text);
+
+  const float half = (w - 48 - 12) / 2;
+  const Rect yes{box.x + 24, box.y + 212, half, 48},
+      no{yes.right() + 12, yes.y, half, 48};
+  const int64_t target = _card.channel;
+  if (button({Group::Card, 1}, yes, incoming ? tr("Answer") : tr("Call"),
+             green) ||
+      _answer)
+    enterCall(target, !incoming);
+  if (button({Group::Card, 2}, no, incoming ? tr("Decline") : tr("Cancel"),
+             incoming ? red : selected)) {
+    if (incoming) {
+      _backend.declineCall(target);
+      _ring_hidden = target;
+    }
+    _ask_call = 0;
+  }
+  centered(hints({{"A", tr("Select")},
+                  {"−", incoming ? tr("Answer") : nullptr},
+                  {"B", incoming ? tr("Not now") : tr("Cancel")}}),
+           box.cx(), box.bottom() - 36, 13, muted_text);
+}
+
+void View::enterCall(int64_t channel, bool ring) {
+  if (ring)
+    _backend.callChat(channel);
+  else
+    _backend.join(IPCStruct::direct_messages, channel);
+  _ring_hidden = now().incoming.channel.id == channel ? channel : 0;
+  _ask_call = 0;
+  _popup_user = 0;
+  _settings = false;
+  closeChat();  // the call goes in its place
+  openServer(IPCStruct::direct_messages);
+  _focus = _card_return = {Group::Channels, channel};
+}
+
+void View::phone() {
+  if (!_chat || _chat_server != IPCStruct::direct_messages) return;
+  const int64_t target = _chat;
+  if (inCall(target)) {  // already there: back to the people
+    closeChat();
+    _focus = {Group::Channels, target};
+  } else if (callIn(target)) {
+    enterCall(target, false);
+  } else {
+    _ask_call = target;
+  }
+}
+
+const char *View::minusName() const {
+  if (inCall()) return tr("Hang up");
+  if (now().incoming.channel.id) return tr("Answer");  // also after "not now"
+  if (!_chat || _chat_server != IPCStruct::direct_messages) return nullptr;
+  return callIn(_chat) ? tr("Join") : tr("Call");
+}
+
+void View::minus() {
+  if (inCall()) {
+    // Somebody is watching: one press too many must not end it.
+    const LiveState live = now().live.state;
+    if (live != LiveState::Off && live != LiveState::Failed &&
+        _time > _hang_up_until) {
+      _hang_up_until = _time + 3;
+      toast(tr("Press − again to hang up: the stream ends too"));
+      return;
+    }
+    _hang_up_until = 0;
+    _backend.leave();
+  } else if (now().incoming.channel.id) {
+    enterCall(now().incoming.channel.id, false);
+  } else {
+    phone();
+  }
 }
 
 // ---------------------------------------------------------------- text chat
@@ -1312,10 +1731,43 @@ const Chat &View::chatData() const {
   return _m->chat.channel == _chat ? _m->chat : nothing;
 }
 
+// Where the pictures of a message go: one alone is large, the others go two by
+// two, or three when they are many. In the shape they have, never larger than
+// they are.
+std::vector<Rect> View::placePictures(const ChatLine &line, float width) const {
+  std::vector<Rect> places;
+  const size_t count = line.pictures.size();
+  const bool alone = count == 1;
+  const size_t columns = alone ? 1 : count <= 4 ? 2 : 3;
+  const float gap = 6;
+  const float most_h = alone ? (_panel ? 180 : 300) : (_panel ? 120 : 180);
+  const float most_w = std::floor(
+      std::min<float>(alone ? (_panel ? 260 : 400) : (_panel ? 180 : 240),
+                      (width - gap * (columns - 1)) / columns));
+  float y = gap, tall = 0;
+  for (size_t i = 0; i < line.pictures.size(); ++i) {
+    const auto &picture = line.pictures[i];
+    if (i && i % columns == 0) {
+      y += tall + gap;
+      tall = 0;
+    }
+    const float w = std::max<float>(picture.width, 1);
+    const float h = std::max<float>(picture.height, 1);
+    const float scale = std::min({1.f, most_w / w, most_h / h});
+    const Rect place{i % columns ? places.back().right() + gap : 0, y,
+                     std::max(1.f, std::round(w * scale)),
+                     std::max(1.f, std::round(h * scale))};
+    tall = std::max(tall, place.h);
+    places.push_back(place);
+  }
+  return places;
+}
+
 // Where every message goes. Only when they change: it is a lot of measuring.
 void View::layMessages(float width) {
   const int64_t today = day_of(std::time(nullptr));
   const auto &lines = chatData().lines;
+  _words_width = width;
   if (_laid == lines && _laid_day == today) return;
   // What was on screen must stay where it is when older ones arrive above.
   int64_t anchor = 0;
@@ -1356,7 +1808,8 @@ void View::layMessages(float width) {
                  when - IPCStruct::chat_time(previous->id) > 420);
     std::string text = line.text;
     if (system) text = std::string(line.author.name) + " " + text;
-    if (line.flags & IPCStruct::ChatFlag::Edited) text += " (" + std::string(tr("edited")) + ")";
+    if (line.flags & IPCStruct::ChatFlag::Edited && !text.empty())
+      text += " (" + std::string(tr("edited")) + ")";
     const size_t check = std::hash<std::string>()(text);
     Wrapped &words = wrapped[line.id];
     const auto old = _wrapped.find(line.id);
@@ -1364,11 +1817,16 @@ void View::layMessages(float width) {
       words = std::move(old->second);
     } else {
       words.check = check;
-      words.lines = wrap(text, size, width);
+      words.lines.clear();  // a picture may have no words
+      if (!text.empty()) words.lines = wrap(text, size, width);
     }
     row.words = &words.lines;  // a map does not move them
     row.y = y;
     row.h = words.lines.size() * line_height + 2;
+    row.pictures = placePictures(line, width);
+    float end = 0;
+    for (const Rect &place : row.pictures) end = std::max(end, place.bottom());
+    row.h += end;
     if (!row.day.empty()) row.h += 36;
     if (row.first) row.h += 14 + 22;
     if (system) row.h += 8;
@@ -1394,7 +1852,16 @@ void View::drawMessages(const Rect &view) {
 
   const Id id{Group::Chat, 1};
   beginScroll(Group::Chat, view);
-  widget(id, view);
+  if (widget(id, view)) {
+    // With A the one that is chosen, with a finger the one under it.
+    Shot chosen;
+    for (const Shot &shot : _shots)
+      if (_show_focus ? shot.same(_picked)
+                      : shot.place.has(_touch_x, _touch_y))
+        chosen = shot;
+    if (chosen.message) this->view(chosen);
+  }
+  _shots.clear();
   Scroll &scroll = _scroll[Group::Chat];
   const float content = std::max(_rows_height, view.h);
   // The last message stays in sight when others arrive or the box grows.
@@ -1477,6 +1944,17 @@ void View::drawMessages(const Rect &view) {
         _c.text(view.x + left, y, words, size, system ? muted_text : normal);
       y += line_height;
     }
+    for (size_t i = 0; i < row.pictures.size(); ++i) {
+      Rect place = row.pictures[i];
+      place.x += view.x + left;
+      place.y = std::round(place.y + y);
+      // Out of sight it is not even asked.
+      if (place.bottom() <= view.y || place.y >= view.bottom()) continue;
+      _shots.push_back({line.id, static_cast<int>(i), place});
+      if (focused(id) && _shots.back().same(_picked))
+        _c.fill(place.grow(3), focus_color, 11);
+      drawPicture(line, static_cast<int>(i), place);
+    }
   }
 
   scroll.content = content;
@@ -1496,16 +1974,491 @@ void View::drawMessages(const Rect &view) {
   }
 }
 
+void View::drawPicture(const ChatLine &line, int index, const Rect &place) {
+  using Kind = IPCStruct::PictureKind;
+  const Kind kind = line.pictures[index].kind;
+  const float small = std::min({place.w, place.h, 32.f});
+  const Rect middle{place.cx() - small / 2, place.cy() - small / 2, small,
+                    small};
+  const bool here =
+      _c.photo({line.id, index, static_cast<int>(place.w),
+                static_cast<int>(place.h)},
+               place.x, place.y, std::min(8.f, small / 4));
+  if (!here) {
+    _c.fill(place, sidebar, std::min(8.f, small / 4));
+    if (kind != Kind::Video) _c.icon(Icon::Picture, middle, selected);
+  }
+  drawKind(kind, place);
+}
+
+void View::drawKind(IPCStruct::PictureKind kind, const Rect &place) {
+  using Kind = IPCStruct::PictureKind;
+  const float small = std::min({place.w, place.h, 32.f});
+  const Rect middle{place.cx() - small / 2, place.cy() - small / 2, small,
+                    small};
+  if (kind == Kind::Video) {
+    _c.fill(middle.grow(small / 4), {0, 0, 0, 150}, small * 0.75f);
+    _c.icon(Icon::Play, middle.grow(-small / 8), white);
+  } else if (kind == Kind::Moving && place.w > 60 && place.h > 40) {
+    _c.fill({place.x + 6, place.y + 6, 30, 18}, {0, 0, 0, 170}, 4);
+    centered("GIF", place.x + 21, place.y + 8, 11, white, Font::Bold);
+  }
+}
+
+// ---- one picture on the whole screen
+
+void View::view(const Shot &shot) {
+  _picked = shot;
+  _viewer = {};
+  _viewer.message = shot.message;
+  _viewer.index = shot.index;
+  _focus = {Group::Viewer, 1};
+}
+
+void View::closeViewer() {
+  // Back to the message of the last one, which may be far from the first.
+  _picked = {_viewer.message, _viewer.index, {}};
+  _viewer = {};
+  _focus = {Group::Chat, 1};
+  if (picked()) return;
+  const auto scroll = _scroll.find(Group::Chat);
+  for (const auto &row : _rows)
+    if (row.line->id == _picked.message && scroll != _scroll.end())
+      scroll->second.offset = row.y + row.h - scroll->second.view.h * 0.8f;
+  _at_bottom = false;
+}
+
+// The one before or after, also of another message.
+void View::turnPicture(int step) {
+  const auto &lines = chatData().lines;
+  if (!lines) return;
+  std::vector<std::pair<int64_t, int>> all;
+  int at = -1;
+  for (const auto &line : *lines)
+    for (size_t i = 0; i < line.pictures.size(); ++i) {
+      if (line.id == _viewer.message && static_cast<int>(i) == _viewer.index)
+        at = static_cast<int>(all.size());
+      all.emplace_back(line.id, static_cast<int>(i));
+    }
+  const int next = at + step;
+  if (at < 0 || next < 0 || next >= static_cast<int>(all.size())) return;
+  _viewer = {};
+  _viewer.message = all[next].first;
+  _viewer.index = all[next].second;
+}
+
+void View::handleViewer() {
+  Viewer &v = _viewer;
+  const float elapsed =
+      static_cast<float>(std::clamp(_time - _last_time, 0., 0.05));
+  v.x -= _in.rx * 900 * elapsed;
+  v.y -= _in.ry * 900 * elapsed;
+  if (v.close_up) {
+    v.x += (_in.left - _in.right) * 90.f;
+    v.y += (_in.up - _in.down) * 90.f;
+  }
+  int step = (_in.r || (_in.right && !v.close_up)) -
+             (_in.l || (_in.left && !v.close_up));
+  bool swap = _in.a;
+  if (_in.touching) {
+    if (!_touching) {
+      v.moved = false;
+      _touch_x = v.from_x = _in.tx;
+      _touch_y = _in.ty;
+    } else if (v.moved || std::hypot(_in.tx - _touch_x, _in.ty - _touch_y) > 12) {
+      v.x += _in.tx - _touch_x;
+      v.y += _in.ty - _touch_y;
+      _touch_x = _in.tx;
+      _touch_y = _in.ty;
+      v.moved = true;
+    }
+  } else if (_touching && !v.moved) {
+    // Above it there is the arrow to go back.
+    if (_touch_y < top_bar)
+      _in.b = true;
+    else
+      swap = true;
+  } else if (_touching && !v.close_up) {  // like turning a page
+    const float moved = _touch_x - v.from_x;
+    if (std::fabs(moved) > 60) step = moved < 0 ? 1 : -1;
+  }
+  _touching = _in.touching;
+  if (swap) {
+    v.close_up = !v.close_up;
+    v.x = v.y = 0;
+  }
+  if (step) turnPicture(step);
+}
+
+void View::drawViewer() {
+  const ChatLine *line = nullptr;
+  if (const auto &lines = chatData().lines)
+    for (const auto &entry : *lines)
+      if (entry.id == _viewer.message) line = &entry;
+  if (!line || _viewer.index >= static_cast<int>(line->pictures.size())) {
+    closeViewer();  // it was deleted
+    return;
+  }
+  const auto &picture = line->pictures[_viewer.index];
+  constexpr Color dark{18, 19, 21};
+  const Rect area{0, top_bar, width, height - top_bar - hints_height - 4};
+  widget({Group::Viewer, 1}, {0, 0, width, height});
+  _c.fill({0, 0, width, height}, dark);
+
+  // Whole, as large as the screen allows. Closer: every pixel it has, if there
+  // is memory for them.
+  const float w = std::max<float>(picture.width, 1);
+  const float h = std::max<float>(picture.height, 1);
+  const float room =
+      std::sqrt(static_cast<float>(_largest_photo) / (w * h));
+  const float whole = std::min({1.f, area.w / w, area.h / h, room});
+  const float close = std::min({1.f, room, whole * 4});
+  const bool can_grow = close > whole * 1.2f;
+  if (!can_grow) _viewer.close_up = false;
+  const float scale = _viewer.close_up ? close : whole;
+  const Photo photo{line->id, _viewer.index,
+                    std::max(1, static_cast<int>(w * scale + 0.01f)),
+                    std::max(1, static_cast<int>(h * scale + 0.01f))};
+  const float most_x = std::max(0.f, (photo.width - area.w) / 2);
+  const float most_y = std::max(0.f, (photo.height - area.h) / 2);
+  _viewer.x = std::clamp(_viewer.x, -most_x, most_x);
+  _viewer.y = std::clamp(_viewer.y, -most_y, most_y);
+
+  const Rect place{std::round(area.cx() - photo.width / 2.f + _viewer.x),
+                   std::round(area.cy() - photo.height / 2.f + _viewer.y),
+                   static_cast<float>(photo.width),
+                   static_cast<float>(photo.height)};
+  _c.clip(&area);
+  Rect shown = place;
+  if (!_c.photo(photo, place.x, place.y, 0)) {
+    // Until it arrives, the small one of the message.
+    const auto small = placePictures(*line, _words_width);
+    shown = small[_viewer.index];
+    shown.x = std::round(area.cx() - shown.w / 2);
+    shown.y = std::round(area.cy() - shown.h / 2);
+    drawPicture(*line, _viewer.index, shown);
+    dots(area.cx(), area.bottom() - 24);
+  } else {
+    drawKind(picture.kind, shown);
+  }
+  _c.clip(nullptr);
+
+  _c.icon(Icon::Back, {14, 13, 22, 22}, normal);
+  const std::string when = clock_text(IPCStruct::chat_time(line->id));
+  const std::string name =
+      fit(line->author.name, 16, width - 70 - _c.measure(when, 13), Font::Bold);
+  _c.text(50, 13, name, 16, header, Font::Bold);
+  _c.text(58 + _c.measure(name, 16, Font::Bold), 16, when, 13, muted_text);
+  const char *grow = can_grow ? _viewer.close_up ? tr("Whole picture")
+                                                 : tr("Enlarge")
+                              : nullptr;
+  centered(hints({{"A", grow}, {"L/R", tr("Other pictures")}, {"B", tr("Back")}}),
+           width / 2, height - hints_height, 13, muted_text);
+}
+
+void View::dots(float cx, float y) {
+  _animating = true;
+  for (int i = 0; i < 3; ++i)
+    _c.fill({cx - 19 + i * 14, y, 10, 10},
+            faded(white, 0.45f + 0.35f * std::sin(_time * 5 - i)), 5);
+}
+
+// ---- the screenshots of the console
+
+void View::openAlbum() {
+  _album = true;
+  _album_placed = _typing = false;
+  _album_asked = _time;
+  _to_send.clear();
+  _scroll.erase(Group::Album);
+  _focus = {Group::Album, 0};
+  _backend.openAlbum(true);
+}
+
+void View::closeAlbum() {
+  _album = false;
+  _to_send.clear();
+  _scroll.erase(Group::Album);
+  _focus = {Group::Write, 5};
+  _backend.openAlbum(false);
+}
+
+void View::sendScreenshot() {
+  _sending = trimmed(_draft);
+  _backend.sendChat(_chat, _sending, _to_send);
+  _draft.clear();
+  closeAlbum();
+  _focus = _card_return = {Group::Write, 1};
+  _scroll[Group::Chat].offset = 1e9f;  // to the end
+}
+
+void View::drawScreenshot(const std::string &id, const Rect &place) {
+  if (_c.photo({shot_number(id), 0, static_cast<int>(place.w),
+                static_cast<int>(place.h), id},
+               place.x, place.y, 8))
+    return;
+  _c.fill(place, sidebar, 8);
+  _c.icon(Icon::Picture, {place.cx() - 16, place.cy() - 16, 32, 32}, selected);
+}
+
+void View::drawAlbum() {
+  const Album &album = _m->album;
+  _c.fill({0, 0, width, height}, chat);
+  const Rect view{0, top_bar, width, height - top_bar - hints_height - 4};
+  const size_t count = album.shots ? album.shots->size() : 0;
+  const int columns = _panel ? 2 : 4;
+  const float gap = 12, side = _panel ? 14 : 24;
+  const float w =
+      std::floor((width - side * 2 - gap * (columns - 1)) / columns);
+  const float h = std::floor(w * 9 / 16);
+  beginScroll(Group::Album, view);
+  const Scroll list = _scroll[Group::Album];
+  const float top = view.y + 4 - std::round(list.offset);
+  const int64_t today = std::time(nullptr);
+  float y = top;
+  int64_t day = 0;
+  int column = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const std::string id = (*album.shots)[i].id;
+    if (shot_day(id) != day) {
+      if (column) y += h + gap;
+      column = 0;
+      day = shot_day(id);
+      if (y + 30 > view.y && y < view.bottom())
+        _c.text(side, y + 7, day_name(day, today), 14, muted_text, Font::Bold);
+      y += 32;
+    }
+    const Rect place{side + column * (w + gap), y, w, h};
+    const bool shown = place.bottom() > view.y && place.y < view.bottom();
+    const Id item{Group::Album, shot_number(id)};
+    if (shown) {
+      ring(item, place, 8);
+      drawScreenshot(id, place);
+      const std::string time = shot_time(id);
+      const Rect label{place.x + 6, place.bottom() - 24,
+                       _c.measure(time, 12) + 12, 18};
+      _c.fill(label, {0, 0, 0, 170}, 4);
+      _c.text(label.x + 6, label.y + 1, time, 12, white);
+    }
+    // Those just out of sight are there to be reached.
+    if (place.bottom() > view.y - view.h && place.y < view.bottom() + view.h &&
+        widget(item, place))
+      _to_send = id;
+    if (!i && !_album_placed) {
+      _album_placed = true;
+      _focus = item;
+    }
+    if (++column == columns) {
+      column = 0;
+      y += h + gap;
+    }
+  }
+  if (column) y += h + gap;
+  endScroll(Group::Album, y - top + 4);
+  if (album.more && _time > _album_asked + 0.5 &&
+      list.offset + view.h * 3 > y - top) {
+    _album_asked = _time;
+    _backend.olderScreenshots();
+  }
+
+  if (!album.loaded) {
+    dots(width / 2, view.cy() - 5);
+  } else if (!count) {
+    _c.icon(Icon::Picture, {view.cx() - 28, view.cy() - 80, 56, 56},
+            muted_text);
+    paragraph(album.readable ? tr("No screenshots yet: press the Capture "
+                                  "button while you play.")
+                             : tr("The album cannot be read."),
+              width / 2 - std::min(230.f, width / 2 - 24), view.cy() - 8,
+              std::min(460.f, width - 48), 16, muted_text, true);
+  }
+
+  _c.fill({0, top_bar - 1, width, 1}, divider);
+  _c.text(50, 13, fit(tr("Send a screenshot"), 17, width - 66, Font::Bold), 17,
+          header, Font::Bold);
+  centered(hints({{"A", count ? tr("Select") : nullptr},
+                  {"L/R", count ? tr("Scroll") : nullptr},
+                  {"B", tr("Back")}}),
+           width / 2, height - hints_height, 13, muted_text);
+  if (iconButton({Group::Leave, 1}, {8, 7, 34, 34}, Icon::Back, normal,
+                 {0, 0, 0, 0}, 4))
+    closeAlbum();
+}
+
+// ---- the GIFs
+
+void View::openGifs() {
+  _gifs = true;
+  _typing = false;
+  _gif_words.clear();
+  searchGifs();
+}
+
+void View::closeGifs() {
+  _gifs = _typing = false;
+  _gif_words.clear();
+  _scroll.erase(Group::Gifs);
+  _focus = {Group::Write, 6};
+  _backend.closeGifs();
+}
+
+void View::writeSearch() {
+  if (_panel) {
+    _typing = true;
+    _page = 0;
+    _shift = false;
+    _focus = {Group::Keys, 14};
+    return;
+  }
+  const std::string words =
+      trimmed(_backend.keyboard(tr("Search GIFs"), _gif_words, false));
+  if (words == _gif_words && _m->gifs.error.empty()) return;
+  _gif_words = words;
+  searchGifs();
+}
+
+void View::searchGifs() {
+  _typing = _gifs_placed = false;
+  _gif_words = trimmed(_gif_words);
+  _scroll.erase(Group::Gifs);
+  _focus = {Group::Leave, 2};
+  _backend.searchGifs(_gif_words);
+}
+
+// At once and by itself, as in Discord's own app: what is in the box stays.
+void View::sendGif(const std::string &link) {
+  _sending.clear();
+  _backend.sendChat(_chat, link, "");
+  closeGifs();
+  _focus = {Group::Write, 1};
+  _scroll[Group::Chat].offset = 1e9f;  // to the end
+}
+
+void View::enterWords() {
+  if (_gifs)
+    searchGifs();
+  else
+    sendDraft();
+}
+
+void View::drawGifs() {
+  const Gifs &gifs = _m->gifs;
+  const bool keys = _typing;
+  _c.fill({0, 0, width, height}, chat);
+  const float bottom = height - hints_height - (keys ? keyboard_height : 4);
+  const Rect view{0, top_bar, width, bottom - top_bar};
+  const size_t count = gifs.found ? gifs.found->size() : 0;
+  const int columns = _panel ? 2 : 5;
+  const float gap = _panel ? 8 : 12, side = _panel ? 14 : 24;
+  const float w =
+      std::floor((width - side * 2 - gap * (columns - 1)) / columns);
+  beginScroll(Group::Gifs, view);
+  const float top = view.y + 8 - std::round(_scroll[Group::Gifs].offset);
+  // Each one under the shortest column.
+  std::vector<float> ends(static_cast<size_t>(columns), top);
+  std::string chosen;
+  for (size_t i = 0; i < count; ++i) {
+    const IPCStruct::Gif &gif = (*gifs.found)[i];
+    const auto end = std::min_element(ends.begin(), ends.end());
+    const float scale =
+        std::min({1.f, w / gif.width, (_panel ? 260.f : 300.f) / gif.height});
+    const float gif_w = std::max(1.f, std::floor(gif.width * scale));
+    const float gif_h = std::max(1.f, std::floor(gif.height * scale));
+    const Rect place{side + (end - ends.begin()) * (w + gap) +
+                         std::floor((w - gif_w) / 2),
+                     *end, gif_w, gif_h};
+    *end += gif_h + gap;
+    const Id item{Group::Gifs, static_cast<int64_t>(i) + 1};
+    if (place.bottom() > view.y && place.y < view.bottom()) {
+      ring(item, place, 8);
+      if (!_c.photo({gif_number(gif.picture), 0, static_cast<int>(gif_w),
+                     static_cast<int>(gif_h), "", gif.picture},
+                    place.x, place.y, 8)) {
+        _c.fill(place, sidebar, 8);
+        const float size = std::min(32.f, gif_h - 4);
+        _c.icon(Icon::Gif,
+                {place.cx() - size / 2, place.cy() - size / 2, size, size},
+                selected);
+      }
+    }
+    // Those just out of sight are there to be reached.
+    if (place.bottom() > view.y - view.h && place.y < view.bottom() + view.h &&
+        widget(item, place))
+      chosen = gif.link;
+    if (!_gifs_placed && !keys) {
+      _gifs_placed = true;
+      _focus = item;
+    }
+  }
+  endScroll(Group::Gifs, *std::max_element(ends.begin(), ends.end()) - top + 8);
+
+  if (!gifs.loaded) {
+    dots(width / 2, view.cy() - 5);
+  } else if (!count) {
+    _c.icon(Icon::Search, {view.cx() - 24, view.cy() - 72, 48, 48}, muted_text);
+    paragraph(gifs.error.empty() ? tr("No GIF found.") : gifs.error,
+              width / 2 - std::min(230.f, width / 2 - 24), view.cy() - 8,
+              std::min(460.f, width - 48), 16, muted_text, true);
+  }
+  centered(keys ? hints({{"+", tr("Search")},
+                         {"Y", tr("Delete")},
+                         {"X", tr("Space")},
+                         {"L", "Aa"},
+                         {"B", tr("Close")}})
+                : hints({{"A", count ? tr("Send") : nullptr},
+                         {"X", tr("Search")},
+                         {"L/R", count ? tr("Scroll") : nullptr},
+                         {"B", tr("Back")}}),
+           width / 2, bottom + 3, 13, muted_text);
+  if (keys) drawKeyboard({0, height - keyboard_height, width, keyboard_height});
+  drawSearch(keys);
+  if (!_gifs) return;  // the arrow
+  if (!keys && _in.x) writeSearch();
+  if (!chosen.empty()) sendGif(chosen);
+}
+
+// The bar at the top.
+void View::drawSearch(bool typing) {
+  _c.fill({0, top_bar - 1, width, 1}, divider);
+  const Id id{Group::Leave, 2};
+  const Rect box{50, 7, width - (_panel ? 64 : 74), 34};
+  ring(id, box, 6);
+  _c.fill(box, {56, 58, 64}, 6);
+  _c.icon(Icon::Search, {box.x + 10, box.y + 8, 18, 18}, muted_text);
+  const float left = box.x + 38, room = box.w - 50;
+  if (typing) {
+    std::string end = _gif_words;  // the last ones, near the line
+    while (!end.empty() && _c.measure(end, 16) > room)
+      end.erase(0, letter_bytes(static_cast<unsigned char>(end[0])));
+    _c.text(left, box.y + 7, end, 16, normal);
+    _c.fill({left + 1 + _c.measure(end, 16), box.y + 7, 2, 20}, white);
+  } else {
+    const bool empty = _gif_words.empty();
+    _c.text(left, box.y + 7,
+            fit(empty ? tr("Search GIFs") : _gif_words, 16, room), 16,
+            empty ? muted_text : normal);
+  }
+  if (widget(id, box)) writeSearch();
+  if (iconButton({Group::Leave, 1}, {8, 7, 34, 34}, Icon::Back, normal,
+                 {0, 0, 0, 0}, 4))
+    closeGifs();
+}
+
 void View::drawWriting(const Rect &box) {
   const Id id{Group::Write, 1};
+  // In the frame that opens the keyboard its letters are not there yet.
+  const bool keys = _typing;
   const std::string sign = _chat_server == IPCStruct::direct_messages ? "@" : "#";
   ring(id, box, 8);
   _c.fill(box, {56, 58, 64}, 8);
   const Rect send{box.right() - 46, box.bottom() - 43, 42, 42};
-  const float room = send.x - box.x - 24;
+  const Rect picture{box.x + 5, box.bottom() - 39, 34, 34};
+  const Rect gif{picture.right() + 2, picture.y, 34, 34};
+  const float left = box.x + writing_left;
+  const float room = send.x - left - 8;
   const float line_height = 22;
   if (_draft.empty() && !_typing) {
-    _c.text(box.x + 16, box.y + 11,
+    _c.text(left, box.y + 11,
             fit("A  " + Language::fill(_panel ? tr("Write in %1")
                                               : tr("Write a message in %1"),
                                        {sign + _chat_name}),
@@ -1517,16 +2470,22 @@ void View::drawWriting(const Rect &box) {
     size_t i = lines.size() > fits ? lines.size() - fits : 0;
     float y = box.y + 11;
     for (; i < lines.size(); ++i, y += line_height) {
-      _c.text(box.x + 16, y, lines[i], 16, normal);
+      _c.text(left, y, lines[i], 16, normal);
       if (_typing && i + 1 == lines.size())
-        _c.fill({box.x + 17 + _c.measure(lines[i], 16), y, 2, 20}, white);
+        _c.fill({left + 1 + _c.measure(lines[i], 16), y, 2, 20}, white);
     }
   }
   if (widget(id, box)) write();
   if (!_draft.empty() &&
-      iconButton({_typing ? Group::Keys : Group::Write, _typing ? 900 : 2},
+      iconButton({keys ? Group::Keys : Group::Write, keys ? 900 : 2},
                  send, Icon::Send, accent, {0, 0, 0, 0}, 6))
     sendDraft();
+  if (iconButton({keys ? Group::Keys : Group::Write, keys ? 901 : 5},
+                 picture, Icon::Picture, normal, {0, 0, 0, 0}, 6))
+    openAlbum();
+  if (iconButton({keys ? Group::Keys : Group::Write, keys ? 902 : 6},
+                 gif, Icon::Gif, normal, {0, 0, 0, 0}, 6))
+    openGifs();
 }
 
 void View::drawChat(const Rect &area) {
@@ -1558,30 +2517,52 @@ void View::drawChat(const Rect &area) {
     x += 28;
   }
   std::string keys;
+  const bool picture = _focus.group == Group::Chat && picked();
   if (_panel && !_typing) {
+    const char *grow = picture ? tr("Enlarge") : nullptr;
     keys = hints({{"X", tr("Write")}, {"B", tr("Back")}});
-    const std::string more =
-        hints({{"X", tr("Write")}, {"L/R", tr("Scroll")}, {"B", tr("Back")}});
-    if (_c.measure(more, 13) <= area.w / 2) keys = more;
+    for (const auto &more :
+         {hints({{"A", grow}, {"X", tr("Write")}, {"B", tr("Back")}}),
+          hints({{"A", grow}, {"X", tr("Write")}, {"−", minusName()},
+                 {"B", tr("Back")}}),
+          hints({{"A", grow}, {"X", tr("Write")}, {"−", minusName()},
+                 {"L/R", tr("Scroll")}, {"B", tr("Back")}})})
+      if (_c.measure(more, 13) <= area.w / 2) keys = more;
   } else if (!_typing) {
-    keys = hints({{"A", tr("Write")}, {"B", tr("Channels")}, {"+", tr("Close")}});
+    const bool reading = _focus.group == Group::Chat;
+    keys = hints({{"A", picture ? tr("Enlarge") : reading ? nullptr : tr("Write")},
+                  {"X", reading ? tr("Write") : nullptr},
+                  {"−", minusName()}, {"L/R", tr("Scroll")},
+                  {"B", tr("Channels")}, {"+", tr("Close")}});
+  }
+  float right = area.right() - 14;
+  if (direct && !_typing) {
+    // To call, or green: to go where the others already are.
+    const bool there = inCall(_chat) || callIn(_chat);
+    right -= 32;
+    if (iconButton({Group::Write, 4}, {right, 7, 34, 34}, Icon::Phone,
+                   there ? green_text : normal, {0, 0, 0, 0}, 4))
+      phone();
+    if (!_chat) return;  // the call takes its place
+    right -= 12;
   }
   const float hints_width = _c.measure(keys, 13);
-  _c.text(area.right() - 14 - hints_width, 16, keys, 13, muted_text);
+  _c.text(right - hints_width, 16, keys, 13, muted_text);
   _c.text(x, 13,
-          fit(_chat_name, 17, area.right() - hints_width - 34 - x, Font::Bold),
-          17, header, Font::Bold);
+          fit(_chat_name, 17, right - hints_width - 20 - x, Font::Bold), 17,
+          header, Font::Bold);
   _c.fill({area.x, top_bar - 1, area.w, 1}, divider);
 
   float bottom = area.bottom();
   if (_typing) {
-    const Rect keys{area.x, bottom - 238, area.w, 238};
+    const Rect keys{area.x, bottom - keyboard_height, area.w, keyboard_height};
     drawKeyboard(keys);
     bottom = keys.y;
   }
   float tall = 44;
   if (!_draft.empty()) {
-    const auto lines = draftLines(area.w - (_panel ? 24 : 32) - 46 - 24).size();
+    const auto lines =
+        draftLines(area.w - (_panel ? 24 : 32) - 46 - writing_left - 8).size();
     tall = 22 + 22.f * std::min<size_t>(lines, 4);
   }
   const Rect box{area.x + (_panel ? 12 : 16), bottom - tall - 24,
@@ -1592,6 +2573,10 @@ void View::drawChat(const Rect &area) {
   const bool problem = !data.error.empty();
   const std::string state = problem        ? data.error
                             : data.sending ? tr("Sending...")
+                            : focused({Group::Write, 5})
+                                ? hints({{"A", tr("Send a screenshot")}})
+                            : focused({Group::Write, 6})
+                                ? hints({{"A", tr("Send a GIF")}})
                             : _typing      ? hints({{"+", tr("Send")},
                                                     {"Y", tr("Delete")},
                                                     {"X", tr("Space")},
@@ -1600,6 +2585,11 @@ void View::drawChat(const Rect &area) {
                                            : "";
   _c.text(box.x + 4, box.bottom() + 4, fit(state, 13, box.w - 8), 13,
           problem ? Color{255, 150, 152} : muted_text);
+  if (state.empty() && focused({Group::Write, 1})) {  // what is beside it
+    _c.icon(Icon::Back, {box.x + 4, box.bottom() + 5, 14, 14}, muted_text);
+    _c.text(box.x + 24, box.bottom() + 4,
+            fit(tr("Send a picture or a GIF"), 13, box.w - 28), 13, muted_text);
+  }
 
   if (_enter_chat) {
     _enter_chat = false;
@@ -1622,29 +2612,31 @@ void View::write() {
 }
 
 void View::sendDraft() {
-  const size_t first = _draft.find_first_not_of(" \n");
-  if (first == std::string::npos) return;
-  const size_t last = _draft.find_last_not_of(" \n");
-  _sending = _draft.substr(first, last - first + 1);
-  _backend.sendChat(_chat, _sending);
+  const std::string text = trimmed(_draft);
+  if (text.empty()) return;
+  _sending = text;
+  _backend.sendChat(_chat, _sending, "");
   _draft.clear();
   _shift = true;
   _scroll[Group::Chat].offset = 1e9f;  // to the end
 }
 
 void View::type(const std::string &letter) {
-  if (_draft.size() + letter.size() > IPCStruct::max_chat_bytes) return;
-  _draft += letter;
+  const size_t most = _gifs ? sizeof(IPCStruct::GifQuery::words) - 1
+                            : IPCStruct::max_chat_bytes;
+  if (words().size() + letter.size() > most) return;
+  words() += letter;
   _shift = false;
 }
 
 void View::erase() {
-  while (!_draft.empty()) {
-    const auto last = static_cast<unsigned char>(_draft.back());
-    _draft.pop_back();
+  std::string &text = words();
+  while (!text.empty()) {
+    const auto last = static_cast<unsigned char>(text.back());
+    text.pop_back();
     if ((last & 0xC0) != 0x80) break;
   }
-  if (_draft.empty()) _shift = true;
+  if (text.empty()) _shift = !_gifs;
 }
 
 void View::drawKeyboard(const Rect &area) {
@@ -1705,8 +2697,8 @@ void View::drawKeyboard(const Rect &area) {
   if (key(102, space, tr("Space"), light)) typed = " ";
   if (key(103, back, "", dark)) erase();
   _c.icon(Icon::Backspace, {back.cx() - 11, back.cy() - 11, 22, 22}, header);
-  if (key(104, enter, "", accent)) sendDraft();
-  _c.icon(Icon::Send, {enter.cx() - 10, enter.cy() - 10, 20, 20}, white);
+  if (key(104, enter, "", accent)) enterWords();
+  _c.icon(_gifs ? Icon::Search : Icon::Send, {enter.cx() - 10, enter.cy() - 10, 20, 20}, white);
 
   if (_in.x) typed = " ";
   if (_in.y) erase();
@@ -2038,25 +3030,41 @@ void View::drawMain() {
   if (!_server || (_server != IPCStruct::direct_messages &&
                    _m->servers_loaded && !server(_server))) {
     const int64_t current = inCall() ? now().voice.channel.serverId : 0;
-    if (server(current))
+    if (server(current) || current == IPCStruct::direct_messages)
       openServer(current);
     else if (!_m->servers.empty())
       openServer(_m->servers.front().id);
     if (_server && _focus.group == Group::Servers)
       _focus = {Group::Servers, _server};
   }
+  if (_viewer.message) {
+    if (_in.y) toggleMute();
+    drawViewer();
+    if (_viewer.message) return;
+  }
+  if (_album) {
+    if (_in.y) toggleMute();
+    drawAlbum();
+    if (_album) return;
+  }
+  if (_gifs) {
+    if (_in.y && !_typing) toggleMute();
+    drawGifs();
+    if (_gifs) return;
+  }
   if (_chat && _panel) {
     if (!_typing) {
       if (_in.y) toggleMute();
       if (_in.x) write();
+      if (_in.minus) minus();
     }
     drawChat({0, 0, width, height});
     return;
   }
   if (inCall() && _seen_call != now().voice.channel.id) {
     _seen_call = now().voice.channel.id;
-    if (server(now().voice.channel.serverId))
-      openServer(now().voice.channel.serverId);
+    const int64_t where = now().voice.channel.serverId;
+    if (server(where) || where == IPCStruct::direct_messages) openServer(where);
   } else if (!inCall()) {
     _seen_call = 0;
   }
@@ -2079,7 +3087,7 @@ void View::drawMain() {
     if (_in.x && _chat &&
         (_focus.group == Group::Chat || _focus.group == Group::Write))
       write();
-    if (_in.minus && inCall()) _backend.leave();
+    if (_in.minus) minus();
   }
 
   if (_settings) {
@@ -2098,27 +3106,34 @@ bool View::frame(const Input &input, const Model &model, double time) {
   _last_time = _time;
   _time = time;
   _animating = false;
-  // Elsewhere Ultrahand shows them, but the panel takes its place.
-  if (model.loaded && model.now.valid) {
-    const int64_t notice = model.now.notice.id;
-    if (_panel && _seen_notice >= 0 && notice != _seen_notice)
-      toast(model.now.notice.text);
-    _seen_notice = notice;
-  }
 
   // The account changed or the connection is new: that chat is not ours now.
   if (_chat && (!model.loaded || !model.module_ready ||
                 !model.now.token_available))
     closeChat();
+  chooseCard();
   if (_in.plus) {
     if (!_typing) return false;
     _in.plus = false;
-    sendDraft();
+    enterWords();
   }
   if (_typing) _in.minus = false;
 
   handleInput();
-  if (_leave_chat || (_in.b && _chat && !_typing && !_popup_user && !_settings &&
+  if (_viewer.message && _in.b && !_card.channel) {
+    closeViewer();
+    _in.b = false;
+  }
+  if (_album && _in.b && !_card.channel) {
+    closeAlbum();
+    _in.b = false;
+  }
+  if (_gifs && _in.b && !_card.channel && !_typing) {
+    closeGifs();
+    _in.b = false;
+  }
+  if (_leave_chat || (_in.b && !_card.channel && _chat && !_typing &&
+                      !_popup_user && !_settings &&
                       (_panel || _focus.group == Group::Chat ||
                        _focus.group == Group::Write))) {
     const int64_t channel = _chat;
@@ -2128,9 +3143,13 @@ bool View::frame(const Input &input, const Model &model, double time) {
     _focus = {Group::Channels, channel};
   }
   if (_in.b) {
-    if (_typing) {
+    if (_card.channel) {
+      if (_card.kind == Card::Kind::Incoming) _ring_hidden = _card.channel;
+      if (_card.kind == Card::Kind::Send) _to_send.clear();
+      _ask_call = 0;
+    } else if (_typing) {
       _typing = false;
-      _focus = {Group::Write, 1};
+      _focus = _gifs ? Id{Group::Leave, 2} : Id{Group::Write, 1};
     } else if (_popup_user) {
       _popup_user = 0;
     } else if (_settings) {
@@ -2178,6 +3197,7 @@ bool View::frame(const Input &input, const Model &model, double time) {
                   tr("Connect"), [this]() { _backend.connect(); }, false);
   } else {
     drawMain();
+    if (_card.channel) drawCard();
   }
   drawToast();
 

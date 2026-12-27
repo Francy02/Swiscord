@@ -37,11 +37,12 @@ uint64_t mix(uint64_t hash, const std::string &text) {
 }  // namespace
 
 CanvasSoft::CanvasSoft(int width, int height, Loader pictures,
-                       size_t glyph_bytes)
+                       PhotoLoader photos, size_t glyph_bytes)
     : _width(width),
       _height(height),
       _most_glyph_bytes(glyph_bytes),
-      _load(std::move(pictures)) {}
+      _load(std::move(pictures)),
+      _load_photo(std::move(photos)) {}
 
 CanvasSoft::~CanvasSoft() = default;
 
@@ -70,6 +71,7 @@ CanvasSoft::Box CanvasSoft::Box::with(const Box &other) const {
 void CanvasSoft::begin(int hidden) {
   _hidden = std::clamp(hidden, 0, _width);
   _steps.clear();
+  _photos.clear();
   ++_frame;
   clip(nullptr);
   if (_lines.size() > 200)
@@ -220,6 +222,9 @@ void CanvasSoft::draw(const Box &box) {
         }
         break;
       }
+      case Step::Kind::Photo:
+        drawPhoto(step);
+        break;
     }
   }
   round(box);
@@ -319,6 +324,44 @@ void CanvasSoft::drawFill(const Step &step) {
       if (b >= _clip.x0 && b < _clip.x1) blend(b, y, color, alpha);
     }
     span(left + r, right - r, y, color);
+  }
+}
+
+void CanvasSoft::drawPhoto(const Step &step) {
+  const auto &photo = *static_cast<const Photograph *>(step.data);
+  const Box &at = step.shape;
+  const int r = step.radius;
+  for (int y = _clip.y0; y < _clip.y1; ++y) {
+    const uint16_t *in =
+        &photo.pixels[static_cast<size_t>(y - at.y0) * photo.width];
+    uint32_t *line = _pixels + _row[y];
+    const int from_edge = std::min(y - at.y0, at.y1 - 1 - y);
+    const float dy = r - from_edge - 0.5f;
+    const auto color = [&](int x) {
+      const uint32_t v = in[x - at.x0];
+      const uint32_t red = v & 31, green = v >> 5 & 63, blue = v >> 11;
+      return Color{static_cast<uint8_t>(red << 3 | red >> 2),
+                   static_cast<uint8_t>(green << 2 | green >> 4),
+                   static_cast<uint8_t>(blue << 3 | blue >> 2)};
+    };
+    const auto corner = [&](int from, int to) {
+      for (int x = from; x < to; ++x) {
+        const float dx = r - std::min(x - at.x0, at.x1 - 1 - x) - 0.5f;
+        const float inside =
+            std::clamp(r - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.f, 1.f);
+        blend(x, y, color(x), static_cast<int>(255 * inside + 0.5f));
+      }
+    };
+    // Nearly all of it is far from the corners.
+    const int round = from_edge < r ? r : 0;
+    const int first = std::clamp(at.x0 + round, _clip.x0, _clip.x1);
+    const int last = std::clamp(at.x1 - round, first, _clip.x1);
+    corner(_clip.x0, first);
+    for (int x = first; x < last; ++x) {
+      const Color c = color(x);
+      line[_column[x]] = pack(c.r, c.g, c.b);
+    }
+    corner(last, _clip.x1);
   }
 }
 
@@ -473,6 +516,24 @@ bool CanvasSoft::picture(const Picture &picture, const Rect &rect,
   step.radius = corner;
   step.data = it->second.image.rgba.data();
   note(step, mix(5, std::get<0>(key)));
+  return true;
+}
+
+bool CanvasSoft::photo(const Photo &photo, float x, float y, float radius) {
+  const auto image = _load_photo ? _load_photo(photo) : nullptr;
+  if (!image || image->pixels.empty()) return false;
+  // Discord may round the size in another way: in the middle of its place.
+  const int w = std::min(image->width, photo.width);
+  const int h = std::min(image->height, photo.height);
+  const int left = px(x) + (photo.width - w) / 2;
+  const int top = px(y) + (photo.height - h) / 2;
+  Step step{Step::Kind::Photo, {}, {left, top, left + w, top + h}, {}};
+  step.radius = std::clamp(px(radius), 0, std::min(w, h) / 2);
+  step.data = image.get();
+  note(step, mix(mix(mix(11, static_cast<uint64_t>(photo.message)),
+                     static_cast<uint64_t>(photo.index)),
+                 static_cast<uint64_t>(photo.width) << 16 | photo.height));
+  _photos.push_back(image);
   return true;
 }
 

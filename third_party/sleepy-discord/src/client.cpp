@@ -898,7 +898,8 @@ namespace SleepyDiscord {
 				if (!waitingVoiceContexts.empty() && !voiceServer.endpoint.empty() && !voiceServer.token.empty()) {
 					auto iterator = find_if(waitingVoiceContexts.begin(), waitingVoiceContexts.end(),
 						[&voiceServer](const VoiceContext* w) {
-						return !w->goLive && voiceServer.serverID == w->serverID;
+						if (w->goLive || voiceServer.serverID != w->serverID) return false;
+						return !w->isPrivate() || voiceServer.channelID == w->channelID;
 					});
 					if (iterator != waitingVoiceContexts.end()) {
 						VoiceContext& context = **iterator;
@@ -1079,8 +1080,7 @@ namespace SleepyDiscord {
 #ifdef SLEEPY_VOICE_ENABLED
 
 	VoiceContext& BaseDiscordClient::createVoiceContext(Snowflake<Server> server, Snowflake<Channel> channel, BaseVoiceEventHandler * eventHandler) {
-		Snowflake<Server> serverTarget = server != "" ? server : getChannel(channel).cast().serverID;
-		voiceContexts.push_front({ serverTarget, channel, eventHandler });
+		voiceContexts.push_front({ server, channel, eventHandler });
 		return voiceContexts.front();
 	}
 
@@ -1097,7 +1097,7 @@ namespace SleepyDiscord {
 			"{"
 				"\"op\": 4,"
 				"\"d\": {"
-					"\"guild_id\": \""; voiceState += voiceContext.serverID; voiceState += "\","
+					"\"guild_id\": "; voiceState += VoiceContext::guildField(voiceContext.serverID); voiceState += ","
 					"\"channel_id\""": \""; voiceState += voiceContext.channelID; voiceState += "\","
 					"\"self_mute\"" ": "; voiceState += settings & mute   ? "true" : "false"; voiceState += ","
 					"\"self_deaf\"" ": "; voiceState += settings & deafen ? "true" : "false"; voiceState +=
@@ -1111,8 +1111,8 @@ namespace SleepyDiscord {
 	}
 
 	bool BaseDiscordClient::updateVoiceMode(Snowflake<Server> server, Snowflake<Channel> channel, bool muted, bool deafened) {
-		if (server.string().empty() || channel.string().empty()) return false;
-		return sendL("{\"op\":4,\"d\":{\"guild_id\":\"" + server.string() + "\",\"channel_id\":\"" + channel.string() +
+		if (channel.string().empty()) return false;
+		return sendL("{\"op\":4,\"d\":{\"guild_id\":" + VoiceContext::guildField(server) + ",\"channel_id\":\"" + channel.string() +
 			"\",\"self_mute\":" + (muted || deafened ? "true" : "false") +
 			",\"self_deaf\":" + (deafened ? "true" : "false") + "}}");
 	}
@@ -1127,9 +1127,12 @@ namespace SleepyDiscord {
 		const std::string& voiceSessionID, BaseVoiceEventHandler* eventHandler) {
 		std::unique_ptr<BaseVoiceEventHandler> handler(eventHandler);
 		if (bot || userID.string().empty() || voiceSessionID.empty()) return nullptr;
-		const std::string key = "guild:" + server.string() + ":" + channel.string() + ":" + userID.string();
-		if (!sendL("{\"op\":18,\"d\":{\"type\":\"guild\",\"guild_id\":\"" + server.string() +
-		           "\",\"channel_id\":\"" + channel.string() + "\",\"preferred_region\":null}}"))
+		const bool privateCall = server.string().empty();
+		const std::string key = (privateCall ? "call:" : "guild:" + server.string() + ":") +
+			channel.string() + ":" + userID.string();
+		if (!sendL(std::string("{\"op\":18,\"d\":{\"type\":\"") + (privateCall ? "call" : "guild") +
+		           "\",\"guild_id\":" + VoiceContext::guildField(server) +
+		           ",\"channel_id\":\"" + channel.string() + "\",\"preferred_region\":null}}"))
 			return nullptr;
 		voiceContexts.push_front({ server, channel, handler.release() });
 		VoiceContext& stream = voiceContexts.front();
@@ -1198,9 +1201,14 @@ namespace SleepyDiscord {
 		);
 	}
 
+	bool BaseDiscordClient::requestCall(Snowflake<Channel> channel) {
+		if (channel.string().empty()) return false;
+		return sendL("{\"op\":13,\"d\":{\"channel_id\":\"" + channel.string() + "\"}}");
+	}
+
 	void BaseDiscordClient::leaveVoice(Snowflake<Server> server) {
-		sendL("{\"op\":4,\"d\":{\"guild_id\":\"" + server.string() +
-		      "\",\"channel_id\":null,\"self_mute\":false,\"self_deaf\":false}}");
+		sendL("{\"op\":4,\"d\":{\"guild_id\":" + VoiceContext::guildField(server) +
+		      ",\"channel_id\":null,\"self_mute\":false,\"self_deaf\":false}}");
 	}
 
 	void BaseDiscordClient::disconnectAllVoiceChannels() {
@@ -1210,8 +1218,8 @@ namespace SleepyDiscord {
 			if (active == voiceConnections.end() && context.goLive) {
 				sendL("{\"op\":19,\"d\":{\"stream_key\":\"" + context.streamKey + "\"}}");
 			} else if (active == voiceConnections.end()) {
-				sendL("{\"op\":4,\"d\":{\"guild_id\":\"" + context.serverID.string() +
-				      "\",\"channel_id\":null,\"self_mute\":false,\"self_deaf\":false}}");
+				sendL("{\"op\":4,\"d\":{\"guild_id\":" + VoiceContext::guildField(context.serverID) +
+				      ",\"channel_id\":null,\"self_mute\":false,\"self_deaf\":false}}");
 			}
 		}
 		for (auto& voice : voiceConnections) voice.disconnect();

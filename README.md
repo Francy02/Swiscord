@@ -14,7 +14,8 @@
   <a href="#how-to-use-it">How to use it</a> ·
   <a href="#questions-and-answers">Questions</a> ·
   <a href="#if-something-does-not-work">Problems</a> ·
-  <a href="#for-developers">Developers</a>
+  <a href="#for-developers">Developers</a> ·
+  <a href="CHANGELOG.md">What is new</a>
 </p>
 
 <p align="center">
@@ -38,6 +39,10 @@ capture card, no phone next to you.
 |:---:|:---:|:---:|
 | ![The panel during a call](docs/images/panel-live.png) | ![The volume of a person](docs/images/panel-volume.png) | ![Writing a message](docs/images/panel-keyboard.png) |
 
+| Somebody calls you | Pictures in the chat | Search and send a GIF |
+|:---:|:---:|:---:|
+| ![An incoming call](docs/images/panel-ringing.png) | ![A picture in a text channel](docs/images/panel-pictures.png) | ![Choosing a GIF](docs/images/panel-gifs.png) |
+
 | The full-screen app: a call | The full-screen app: chat |
 |:---:|:---:|
 | ![Four people in a call](docs/images/app-call.png) | ![A text channel](docs/images/app-chat.png) |
@@ -49,12 +54,21 @@ capture card, no phone next to you.
 - **Voice channels.** Listen and talk while you play, with a volume for each
   person that the console remembers. Calls are end-to-end encrypted, as in
   Discord's own app.
+- **Private calls.** Call a friend or a group, and answer when they call you: it
+  keeps ringing over the game, with the name and the picture of who is calling,
+  until you answer or decline in the panel.
 - **Game streaming (Go Live).** Your friends watch the game you are playing, with
   its sound, in 720p at 30 frames per second.
-- **Chat.** Text channels and direct messages, with the red number on the channels
-  where somebody mentioned you.
+- **Chat.** Text channels and direct messages, with the pictures that people send and
+  the red number on the channels where somebody mentioned you. Up and down choose a
+  picture, **A** makes it as large as the screen; the right stick scrolls. Videos and
+  GIFs stand still.
+- **Send your screenshots.** The button beside the box where you write opens the album
+  of the console: choose one, check it, send it. What you had written goes with it.
+- **Send a GIF.** The button after it shows the popular ones and searches for others, the
+  same that you find in Discord. They stand still here, and move for everybody else.
 - **Notices over the game.** Who joined your call, who mentioned you, who wrote to
-  you, with their picture.
+  you, with their picture. While Swiscord is open you only hear the sound.
 - **A panel over the game.** It slides in from the left with a combination of
   buttons, and the game does not close.
 - **It starts with the console.** Sign in once: from then on it connects by itself,
@@ -76,10 +90,10 @@ It was tested on a **Switch Lite with firmware 23.5.0 and Atmosphère 1.12.2**. 
 models should work, but nobody has tried them yet: tell us how it goes.
 
 > [!WARNING]
-> **Do not install it on firmware 20, 21 or 22.** There Atmosphère has too little memory
-> for programs like this one, and the console can stop with an error while it starts.
-> You need **firmware 23.0.0 or newer** and **Atmosphère 1.12.1 or newer**. Did it already
-> happen? [Here is how to start the console again](#if-something-does-not-work).
+> **You need firmware 23.0.0 or newer and Atmosphère 1.12.1 or newer.** On firmware 20, 21
+> and 22 there is too little memory for programs like this one. Since version 1.2.0 Swiscord
+> looks first, and if there is not enough the console starts without it. Version 1.1.0
+> stopped the console instead: [here is how to start it again](#if-something-does-not-work).
 
 ## Install
 
@@ -93,7 +107,8 @@ models should work, but nobody has tried them yet: tell us how it goes.
 <summary>What the zip contains</summary>
 
 ```text
-atmosphere/contents/5600000000000000/   the part that works in the background
+atmosphere/contents/5600000000000000/   what starts it with the console
+atmosphere/contents/5600000000000001/   the part that works in the background
 switch/.overlays/swiscord.ovl           the panel over the game
 config/swiscord/licenses/               the licenses
 config/ultrahand/assets/                the icon of the notices
@@ -147,14 +162,27 @@ Everything also works with the touch screen.
 | **X** | on a person | Their volume, from 0% to 200% |
 | **X** | in a chat | Write |
 | **L / R** | channels | Previous and next server |
-| **−** | in a call | Leave the call |
+| **L / R**, right stick | chat | Scroll |
+| **A** | chat, on a picture | Enlarge it. Again: closer. **L / R**: the other pictures |
+| **←**, then **A** | chat, on the box where you write | Search for a GIF. **X** writes the words, **A** sends it at once |
+| **←** twice, then **A** | chat, on the box where you write | Send a screenshot of the console |
+| **−** | when somebody calls you | Answer |
+| **−** | in a call | Hang up. During a stream, press it twice |
+| **−** | in a direct message | Call: it asks first, then it rings on the other side |
 
-On the keyboard of the panel: **+** sends, **Y** deletes, **X** is the space, **L** makes
+On the keyboard of the panel: **+** sends or searches, **Y** deletes, **X** is the space, **L** makes
 capital letters and **R** shows numbers and symbols.
+
+### Private calls
+
+Open a direct message and choose the phone at the top. When somebody calls you, a notice
+appears over the game: open Swiscord and choose **Answer** or **Decline**. Calls reach
+the account that is signed in on the console. Discord may refuse a call to somebody who is
+not your friend.
 
 ### Stream a game
 
-1. Join a voice channel.
+1. Join a voice channel or a private call.
 2. Choose **Stream the game**.
 3. Close the panel and play. Your friends click on your name to watch.
 
@@ -227,7 +255,9 @@ sign that device out. Changing the password works too.
 
 | What you see | What to do |
 |---|---|
-| The console stops while it starts, with an error on `0100000000000008` | There is not enough memory for Swiscord. Turn the console off, delete the folder `/atmosphere/contents/5600000000000000` from the microSD card and turn it on again. Then check the versions in [What you need](#what-you-need). |
+| The console stops while it starts, with an error on `0100000000000008` | It happens with version 1.1.0, when there is not enough memory. Turn the console off, delete the folder `/atmosphere/contents/5600000000000000` from the microSD card and turn it on again. Then check the versions in [What you need](#what-you-need). |
+| The console starts, but Swiscord does not | Open `/config/swiscord/swiscord-sys.txt` on the card. If the last line says *Not started*, there was not enough memory: check the versions in [What you need](#what-you-need), and turn off the other programs that work in the background. |
+| *Discord does not let you call this person* | Discord refuses calls to some people who are not your friends. Add them as a friend and try again. |
 | *The background service does not answer* | Restart the console. If it stays, copy **all** the files of the zip again: the three parts must have the same version. |
 | Swiscord is not in Ultrahand | Check that `/switch/.overlays/swiscord.ovl` is on the card. |
 | The QR code does not appear | Check the Internet connection of the console, and that its date and time are right. |
@@ -244,13 +274,15 @@ before you post them. **Never post `swiscord.ini`.**
 
 ## Update and remove
 
-**Update:** copy the new files over the old ones, as when you installed it, and restart.
-Your account and your settings stay.
+**Update:** copy **all** the new files over the old ones, as when you installed it, with
+`optional-home-button` too if you use it, and restart. Your account and your settings stay.
+What changes in each version: [CHANGELOG.md](CHANGELOG.md).
 
 **Remove:** sign out from the settings, then delete these from the card and restart:
 
 ```text
 /atmosphere/contents/5600000000000000
+/atmosphere/contents/5600000000000001
 /atmosphere/contents/0100000000001042     (only if you added the HOME button)
 /config/swiscord
 /config/ultrahand/assets/notifications/swiscord.rgba
@@ -259,10 +291,14 @@ Your account and your settings stay.
 
 ## Your data
 
-Swiscord talks only to Discord, and collects nothing. What it keeps is on your card,
-in `/config/swiscord`: your settings, the volumes, the logs and the **access token** of
-the account, in `swiscord.ini`. Whoever has that file can use your account: do not share it
-and do not copy it around. Signing out deletes the token.
+Swiscord talks only to Discord, and collects nothing. The one exception are the previews of
+the GIFs, while you choose one: the words go to Discord, the small pictures come from Klipy,
+the service that Discord uses for them. The screenshots that you choose to send go to the
+storage of Discord, as in its own app, without the notes that the console puts inside them.
+
+What it keeps is on your card, in `/config/swiscord`: your settings, the volumes, the logs
+and the **access token** of the account, in `swiscord.ini`. Whoever has that file can use
+your account: do not share it and do not copy it around. Signing out deletes the token.
 
 Tell people before you stream their voices, and stream only what you are allowed to.
 
@@ -308,7 +344,8 @@ translate it.
 
 Put a 16-bit PCM file in `/config/swiscord/sounds`, with one of these names: `join.wav`,
 `leave.wav`, `mention.wav`, `mute.wav`, `unmute.wav`, `deafen.wav`, `undeafen.wav`,
-`stream_on.wav`, `stream_off.wav`.
+`stream_on.wav`, `stream_off.wav`, `ring.wav` (somebody is calling you), `calling.wav`
+(you are calling).
 </details>
 
 How it works inside: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

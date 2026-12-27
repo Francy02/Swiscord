@@ -20,6 +20,7 @@ struct Mention {
   int64_t user = 0;
   std::string author, avatar, text;
   bool direct = false;         // the person, or everyone
+  bool call = false;           // "started a call", in a private chat
   std::vector<int64_t> roles;  // otherwise only if we have one of these
 };
 
@@ -58,6 +59,7 @@ inline bool read_mention(const std::string &raw, int64_t self, Mention &out,
       ((message.flags & IPCStruct::ChatFlag::System) && !call))
     return false;
   if (direct) out.server = IPCStruct::direct_messages;
+  out.call = call;
   out.user = message.author.id;
   out.author = message.author.name;
   out.avatar = message.author.avatar;

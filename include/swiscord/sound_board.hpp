@@ -16,13 +16,16 @@
 // No platform dependencies: tests/test_alerts.py builds it on the host.
 enum class Sound : int {
   Join, Leave, Mention, Mute, Unmute, Deafen, Undeafen, StreamOn, StreamOff,
+  Ring,     // somebody is calling us
+  Calling,  // we are calling: it rings on the other side
   Count
 };
 
 inline const char *sound_name(Sound sound) {
   constexpr const char *names[] = {"join",      "leave",    "mention",
                                    "mute",      "unmute",   "deafen",
-                                   "undeafen",  "stream_on", "stream_off"};
+                                   "undeafen",  "stream_on", "stream_off",
+                                   "ring",      "calling"};
   static_assert(std::size(names) == static_cast<size_t>(Sound::Count));
   return names[static_cast<int>(sound)];
 }
@@ -37,6 +40,7 @@ class SoundBoard {
   // delay_ms: how long to wait before the first note.
   void play(Sound sound, int delay_ms = 0) {
     Playing item;
+    item.sound = sound;
     item.at = -delay_ms * (rate / 1000);
     for (const Note &note : notes(sound)) {
       if (note.hz <= 0) continue;
@@ -55,8 +59,10 @@ class SoundBoard {
   }
 
   // Interleaved stereo at 48 kHz.
-  void play(std::vector<int16_t> samples, int delay_ms = 0) {
+  void play(std::vector<int16_t> samples, int delay_ms = 0,
+            Sound sound = Sound::Count) {
     Playing item;
+    item.sound = sound;
     item.at = -delay_ms * (rate / 1000);
     item.length = static_cast<int>(samples.size() / 2);
     item.samples = std::move(samples);
@@ -73,6 +79,17 @@ class SoundBoard {
     _playing.clear();
   }
 
+  // It fades away in 40 ms.
+  void stop(Sound sound) {
+    std::scoped_lock lock(_mutex);
+    for (Playing &item : _playing) {
+      if (item.sound != sound || item.fading) continue;
+      item.fading = true;
+      item.length = item.at < 0 ? item.at  // not started yet
+                                : std::min(item.length, item.at + fade);
+    }
+  }
+
   // Added to what is already there.
   void mix(int16_t *out, size_t frames) {
     std::scoped_lock lock(_mutex);
@@ -85,14 +102,17 @@ class SoundBoard {
           ++item.at;
           continue;
         }
+        const float level =
+            item.fading ? std::min(1.f, float(item.length - item.at) / fade)
+                        : 1.f;
         if (item.samples.empty()) {
           float both = 0;
           for (Tone &tone : item.tones) both += tone.next(item.at);
-          left += both;
-          right += both;
+          left += both * level;
+          right += both * level;
         } else {
-          left += item.samples[item.at * 2];
-          right += item.samples[item.at * 2 + 1];
+          left += item.samples[item.at * 2] * level;
+          right += item.samples[item.at * 2 + 1] * level;
         }
         ++item.at;
       }
@@ -160,6 +180,8 @@ class SoundBoard {
   }
 
  private:
+  static constexpr int fade = rate / 25;
+
   struct Note {
     float hz;
     int start_ms, length_ms;
@@ -200,6 +222,8 @@ class SoundBoard {
     std::vector<Tone> tones;
     std::vector<int16_t> samples;
     int at = 0, length = 0;
+    Sound sound = Sound::Count;
+    bool fading = false;
   };
 
   mutable std::mutex _mutex;
@@ -215,7 +239,7 @@ class SoundBoard {
     return static_cast<int16_t>(std::clamp(value, -32768.f, 32767.f));
   }
 
-  static std::array<Note, 3> notes(Sound sound) {
+  static std::array<Note, 6> notes(Sound sound) {
     switch (sound) {
       case Sound::Join:
         return {{{392.00f, 0, 260, 0.17f}, {523.25f, 95, 460, 0.17f}}};
@@ -239,6 +263,14 @@ class SoundBoard {
       case Sound::StreamOff:
         return {{{587.33f, 0, 220, 0.13f}, {493.88f, 85, 240, 0.14f},
                  {392.00f, 170, 480, 0.15f}}};
+      case Sound::Ring:
+        // Twice the same three notes, the last one longer: it is repeated until
+        // somebody answers.
+        return {{{659.26f, 0, 300, 0.22f}, {783.99f, 150, 300, 0.21f},
+                 {1046.50f, 300, 420, 0.20f}, {659.26f, 640, 300, 0.22f},
+                 {783.99f, 790, 300, 0.21f}, {1046.50f, 940, 900, 0.20f}}};
+      case Sound::Calling:
+        return {{{349.23f, 0, 420, 0.11f}, {440.00f, 210, 620, 0.11f}}};
       default:
         return {};
     }

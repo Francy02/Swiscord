@@ -14,7 +14,8 @@
   <a href="#come-si-usa">Come si usa</a> ·
   <a href="#domande-e-risposte">Domande</a> ·
   <a href="#se-qualcosa-non-funziona">Problemi</a> ·
-  <a href="#per-chi-sviluppa">Sviluppatori</a>
+  <a href="#per-chi-sviluppa">Sviluppatori</a> ·
+  <a href="CHANGELOG.it.md">Novità</a>
 </p>
 
 <p align="center">
@@ -38,6 +39,10 @@ acquisizione, niente telefono accanto.
 |:---:|:---:|:---:|
 | ![Il pannello durante una chiamata](docs/images/panel-live.png) | ![Il volume di una persona](docs/images/panel-volume.png) | ![Un messaggio in scrittura](docs/images/panel-keyboard.png) |
 
+| Qualcuno ti chiama | Le immagini nella chat | Cerca e invia una GIF |
+|:---:|:---:|:---:|
+| ![Una chiamata in arrivo](docs/images/panel-ringing.png) | ![Un'immagine in un canale testuale](docs/images/panel-pictures.png) | ![La scelta di una GIF](docs/images/panel-gifs.png) |
+
 | L'app a schermo intero: una chiamata | L'app a schermo intero: la chat |
 |:---:|:---:|
 | ![Quattro persone in chiamata](docs/images/app-call.png) | ![Un canale testuale](docs/images/app-chat.png) |
@@ -49,12 +54,20 @@ acquisizione, niente telefono accanto.
 - **Canali vocali.** Ascolti e parli mentre giochi, con un volume per ogni persona
   che la console si ricorda. Le chiamate sono cifrate da un capo all'altro, come
   nell'app di Discord.
+- **Chiamate private.** Chiami un amico o un gruppo, e rispondi quando ti chiamano:
+  continua a squillare sopra il gioco, con il nome e la foto di chi chiama, finché
+  non rispondi o rifiuti nel pannello.
 - **Diretta del gioco (Go Live).** Gli amici guardano il gioco a cui stai giocando, con
   il suo audio, in 720p a 30 fotogrammi al secondo.
-- **Chat.** Canali testuali e messaggi diretti, con il numero rosso sui canali dove ti
-  hanno menzionato.
+- **Chat.** Canali testuali e messaggi diretti, con le immagini che manda la gente e il
+  numero rosso sui canali dove ti hanno menzionato. Su e giù scelgono un'immagine, **A**
+  la apre a tutto schermo; la levetta destra scorre. Video e GIF restano fermi.
+- **Invia i tuoi screenshot.** Il pulsante accanto alla casella dove scrivi apre l'album
+  della console: ne scegli uno, controlli, invii. Quello che avevi scritto parte insieme.
+- **Invia una GIF.** Il pulsante dopo mostra quelle del momento e ne cerca altre, le stesse
+  che trovi su Discord. Qui restano ferme, per tutti gli altri si muovono.
 - **Notifiche sopra il gioco.** Chi è entrato nella tua chiamata, chi ti ha menzionato,
-  chi ti ha scritto, con la sua foto.
+  chi ti ha scritto, con la sua foto. Con Swiscord aperto senti solo il suono.
 - **Un pannello sopra il gioco.** Entra da sinistra con una combinazione di tasti e il
   gioco non si chiude.
 - **Parte con la console.** Accedi una volta sola: da lì in poi si collega da solo, e
@@ -76,10 +89,10 @@ acquisizione, niente telefono accanto.
 modelli dovrebbero andare, ma nessuno li ha ancora provati: facci sapere.
 
 > [!WARNING]
-> **Non installarlo sui firmware 20, 21 e 22.** Lì Atmosphère ha troppa poca memoria per
-> programmi come questo, e la console può fermarsi con un errore mentre si accende.
-> Servono il **firmware 23.0.0 o più recente** e **Atmosphère 1.12.1 o più recente**. È già
-> successo? [Ecco come far ripartire la console](#se-qualcosa-non-funziona).
+> **Servono il firmware 23.0.0 o più recente e Atmosphère 1.12.1 o più recente.** Sui
+> firmware 20, 21 e 22 c'è troppa poca memoria per programmi come questo. Dalla versione 1.2.0
+> Swiscord prima controlla, e se non basta la console si avvia senza di lui. La 1.1.0 invece
+> fermava la console: [ecco come farla ripartire](#se-qualcosa-non-funziona).
 
 ## Installazione
 
@@ -94,7 +107,8 @@ modelli dovrebbero andare, ma nessuno li ha ancora provati: facci sapere.
 <summary>Cosa c'è nello zip</summary>
 
 ```text
-atmosphere/contents/5600000000000000/   la parte che lavora in background
+atmosphere/contents/5600000000000000/   ciò che la avvia con la console
+atmosphere/contents/5600000000000001/   la parte che lavora in background
 switch/.overlays/swiscord.ovl           il pannello sopra il gioco
 config/swiscord/licenses/               le licenze
 config/ultrahand/assets/                l'icona delle notifiche
@@ -148,14 +162,27 @@ Tutto funziona anche con il touch screen.
 | **X** | su una persona | Il suo volume, da 0% a 200% |
 | **X** | in una chat | Scrive |
 | **L / R** | canali | Server precedente e successivo |
-| **−** | in chiamata | Esce dalla chiamata |
+| **L / R**, levetta destra | chat | Scorre |
+| **A** | chat, su un'immagine | La ingrandisce. Ancora: più da vicino. **L / R**: le altre immagini |
+| **←**, poi **A** | chat, sulla casella dove scrivi | Cerca una GIF. **X** scrive le parole, **A** la invia subito |
+| **←** due volte, poi **A** | chat, sulla casella dove scrivi | Invia uno screenshot della console |
+| **−** | quando ti chiamano | Risponde |
+| **−** | in chiamata | Riattacca. Durante una diretta, premilo due volte |
+| **−** | in un messaggio diretto | Chiama: prima chiede conferma, poi squilla dall'altra parte |
 
-Sulla tastiera del pannello: **+** invia, **Y** cancella, **X** è lo spazio, **L** fa le
+Sulla tastiera del pannello: **+** invia o cerca, **Y** cancella, **X** è lo spazio, **L** fa le
 maiuscole e **R** mostra numeri e simboli.
+
+### Chiamate private
+
+Apri un messaggio diretto e scegli il telefono in alto. Quando ti chiamano, compare un
+avviso sopra il gioco: apri Swiscord e scegli **Rispondi** o **Rifiuta**. Le chiamate
+arrivano all'account collegato alla console. Discord può rifiutare una chiamata a chi non è
+tra i tuoi amici.
 
 ### Trasmettere un gioco
 
-1. Entra in un canale vocale.
+1. Entra in un canale vocale o in una chiamata privata.
 2. Scegli **Trasmetti il gioco**.
 3. Chiudi il pannello e gioca. Gli amici cliccano sul tuo nome per guardare.
 
@@ -228,7 +255,9 @@ scollega quel dispositivo. Va bene anche cambiare la password.
 
 | Cosa vedi | Cosa fare |
 |---|---|
-| La console si ferma mentre si accende, con un errore su `0100000000000008` | Non c'è abbastanza memoria per Swiscord. Spegni la console, cancella dalla microSD la cartella `/atmosphere/contents/5600000000000000` e riaccendila. Poi controlla le versioni in [Cosa serve](#cosa-serve). |
+| La console si ferma mentre si accende, con un errore su `0100000000000008` | Succede con la versione 1.1.0, quando la memoria non basta. Spegni la console, cancella dalla microSD la cartella `/atmosphere/contents/5600000000000000` e riaccendila. Poi controlla le versioni in [Cosa serve](#cosa-serve). |
+| La console si accende, ma Swiscord no | Apri `/config/swiscord/swiscord-sys.txt` sulla scheda. Se l'ultima riga dice *Not started*, la memoria non bastava: controlla le versioni in [Cosa serve](#cosa-serve) e spegni gli altri programmi che lavorano in background. |
+| *Discord non ti permette di chiamare questa persona* | Discord rifiuta le chiamate verso alcune persone che non sono tra i tuoi amici. Aggiungila agli amici e riprova. |
 | *Il servizio in background non risponde* | Riavvia la console. Se resta così, copia di nuovo **tutti** i file dello zip: le tre parti devono avere la stessa versione. |
 | Swiscord non è in Ultrahand | Controlla che sulla scheda ci sia `/switch/.overlays/swiscord.ovl`. |
 | Il codice QR non compare | Controlla che la console sia collegata a Internet e che data e ora siano giuste. |
@@ -245,14 +274,16 @@ password, ma contengono i nomi dei tuoi server e canali: leggili prima di pubbli
 
 ## Aggiornare e disinstallare
 
-**Aggiornare:** copia i file nuovi sopra quelli vecchi, come quando l'hai installato, e
-riavvia. Account e impostazioni restano.
+**Aggiornare:** copia **tutti** i file nuovi sopra quelli vecchi, come quando l'hai
+installato, anche `optional-home-button` se lo usi, e riavvia. Account e impostazioni restano.
+Cosa cambia in ogni versione: [CHANGELOG.it.md](CHANGELOG.it.md).
 
 **Disinstallare:** esci dall'account nelle impostazioni, poi elimina questi dalla scheda e
 riavvia:
 
 ```text
 /atmosphere/contents/5600000000000000
+/atmosphere/contents/5600000000000001
 /atmosphere/contents/0100000000001042     (solo se hai aggiunto il pulsante HOME)
 /config/swiscord
 /config/ultrahand/assets/notifications/swiscord.rgba
@@ -261,10 +292,15 @@ riavvia:
 
 ## I tuoi dati
 
-Swiscord parla solo con Discord e non raccoglie niente. Quello che conserva è sulla tua
-scheda, in `/config/swiscord`: le impostazioni, i volumi, i registri e il **token di
-accesso** dell'account, in `swiscord.ini`. Chi ha quel file può usare il tuo account: non
-condividerlo e non copiarlo in giro. Uscendo dall'account il token viene cancellato.
+Swiscord parla solo con Discord e non raccoglie niente. L'unica eccezione sono le anteprime
+delle GIF, mentre ne scegli una: le parole vanno a Discord, le immagini piccole arrivano da
+Klipy, il servizio che Discord usa per averle. Gli screenshot che scegli di inviare vanno
+nell'archivio di Discord, come dalla sua app, senza le note che la console ci mette dentro.
+
+Quello che conserva è sulla tua scheda, in `/config/swiscord`: le impostazioni, i volumi, i
+registri e il **token di accesso** dell'account, in `swiscord.ini`. Chi ha quel file può
+usare il tuo account: non condividerlo e non copiarlo in giro. Uscendo dall'account il token
+viene cancellato.
 
 Avvisa le persone prima di trasmettere la loro voce, e trasmetti solo ciò che puoi.
 

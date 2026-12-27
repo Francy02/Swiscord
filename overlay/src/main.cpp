@@ -3,10 +3,13 @@
 
 #include <atomic>
 #include <cstring>
+#include <exception>
 
+#include <common/careful.hpp>
 #include <common/ipc_client.hpp>
 #include <common/language.hpp>
 #include <common/logger.hpp>
+#include <common/panel_buttons.hpp>
 #include <controls.hpp>
 #include <fonts.hpp>
 #include <pictures.hpp>
@@ -103,8 +106,30 @@ class Screen {
   }
 };
 
+// Whatever happens while it is open, the game gets its buttons back.
+class Buttons {
+ public:
+  explicit Buttons(IPCClient &module) : _module(module) {
+    _module.holdButtons(true);  // it does the same if we disappear
+    panel_takes_buttons(true);
+  }
+  ~Buttons() {
+    giveBack();
+    _module.holdButtons(false);
+  }
+  void giveBack() {
+    if (_ours) panel_takes_buttons(false);
+    _ours = false;
+  }
+
+ private:
+  IPCClient &_module;
+  bool _ours = true;
+};
+
 void panel() {
   const double started = seconds();
+  const size_t heap = Console::more_memory(0x200000);
   // The whole screen first: it is the largest piece of memory.
   Screen screen;
   if (!screen.open()) return;
@@ -122,31 +147,41 @@ void panel() {
   if (has_home) eventClear(&home);
   if (has_sleep) eventClear(&sleep);
 
+  // Icons and pictures come from different servers, and a connection that was
+  // just closed keeps its part for a moment: 104 KB are enough for five.
+  const bool roomy = heap > envGetHeapOverrideSize();
   const SocketInitConfig network = {
       .tcp_tx_buf_size = 0x1000,
       .tcp_rx_buf_size = 0x4000,
       .tcp_tx_buf_max_size = 0x1000,
-      .tcp_rx_buf_max_size = 0x8000,
+      .tcp_rx_buf_max_size = 0x4000,
       .udp_tx_buf_size = 0x800,
       .udp_rx_buf_size = 0x1000,
-      .sb_efficiency = 1,
+      .sb_efficiency = roomy ? 4u : 2u,
       .num_bsd_sessions = 2,
   };
   bool online = false, ready = false;
 
   // Before the buttons: whatever happens here, the console must still listen.
   const auto module = std::make_shared<IPCClient>();
-  Console::take_buttons(true);
-  {
+  Buttons buttons(*module);
+  // An error closes the panel, and nothing else.
+  careful("Panel", [&] {
     std::atomic<bool> can_download{false};
     std::unique_ptr<Discord::Pictures> pictures;
-    // Pictures are the only thing that grows: they stop before memory ends.
-    const size_t heap = envGetHeapOverrideSize();
+    // Pictures are the only thing that grows: this much, and in any case they
+    // stop before memory ends.
+    const size_t most_pictures = (roomy ? 1536 : 480) * 1024;
     bool room = true;
+    size_t most_used = 0;
 
     Discord::CanvasSoft canvas(
-        panel_width, panel_height, [&](const Discord::Picture &picture) {
-          return pictures && room ? pictures->get(picture) : nullptr;
+        panel_width, panel_height,
+        [&](const Discord::Picture &picture) {
+          return pictures ? pictures->get(picture) : nullptr;
+        },
+        [&](const Discord::Photo &photo) {
+          return pictures ? pictures->get(photo) : nullptr;
         });
     Discord::add_fonts(canvas);
 
@@ -161,7 +196,7 @@ void panel() {
     // Those already seen come from the module at once, the others need the
     // network, which is ready a moment later.
     pictures = std::make_unique<Discord::Pictures>(
-        1, 64, 52, 40,
+        1, 64, 52, most_pictures,
         Discord::PictureShelf{
             [module, &can_download](const std::string &key, std::string &data) {
               const bool found = module->loadPicture(key, data);
@@ -170,7 +205,17 @@ void panel() {
             },
             [module](const std::string &key, const std::string &data) {
               module->savePicture(key, data);
+            },
+            [module](int64_t message, int index) {
+              return module->getChatPicture(message, index);
             }});
+    // Two bytes each, next to the icons and to the small one it comes from.
+    view->setLargestPhoto(roomy ? 400 * 1024 : 160 * 1024);
+    // Leaving halfway: nobody must wait for a network that will not come.
+    struct Release {
+      std::atomic<bool> &wait;
+      ~Release() { wait = true; }
+    } const release{can_download};
 
     Discord::Pad pad;
     Discord::Controls controls;
@@ -188,6 +233,7 @@ void panel() {
     // hidden goes from 1, all outside, to 0. Returns false to close.
     const auto draw = [&](const Discord::Input &in, double now, double hidden) {
       double start = seconds();
+      pictures->frame(room);
       canvas.begin(static_cast<int>(panel_width * hidden + 0.5));
       const bool go_on = view->frame(in, *model, now);
       if (!go_on) view->frame({}, *model, now);
@@ -246,6 +292,7 @@ void panel() {
         combo = combo || (keys && (held & keys) == keys && (pressed & keys));
       if (combo) break;
       controls.buttons(pressed, held, now);
+      if (armed) controls.stick(pad.right().x, pad.right().y);
       const HidTouchState *finger = pad.finger();
       if (finger) {
         const int x = static_cast<int>(finger->x);
@@ -292,7 +339,8 @@ void panel() {
 
       const struct mallinfo memory = mallinfo();
       const size_t used = static_cast<size_t>(memory.uordblks);
-      room = heap == 0 || used + 350 * 1024 < heap;
+      most_used = std::max(most_used, used);
+      room = heap == 0 || used + 450 * 1024 < heap;
       // Fast at first, then it settles.
       const double left =
           opened == 0 ? 1 : std::max(0., 1 - (now - opened) / open_time);
@@ -311,9 +359,12 @@ void panel() {
     Logger::quiet = false;
     can_download = true;
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2E);
-    Logger::write("Panel: %d frames, %.1f ms each, slowest %.1f ms\n",
+    Logger::write("Panel: %d frames, %.1f ms each, slowest %.1f ms, at most "
+                  "%zu KB\n",
                   drawn_times, drawn_total * 1000 / std::max(drawn_times, 1),
-                  slowest * 1000);
+                  slowest * 1000, most_used / 1024);
+    const std::string report = pictures->report();
+    if (!report.empty()) Logger::write("%s\n", report.c_str());
 
     const double closing = seconds();
     for (double now = closing; slide_out && now - closing < close_time;
@@ -336,8 +387,10 @@ void panel() {
       pad.scan();
       held = pad.held();
     }
-    Console::take_buttons(false);
-  }
+    // Now, and not when the last download has stopped: on a slow network the
+    // game would stay without them for seconds.
+    buttons.giveBack();
+  });
   if (online) socketExit();
   if (has_home) eventClose(&home);
   if (has_sleep) eventClose(&sleep);
@@ -360,6 +413,13 @@ int main(int argc, char *argv[]) {
     __libnx_init_time();
   else
     Logger::write("timeInitialize: 0x%x\n", clock);
+  // The last resort, for what nobody foresaw: the module opens Ultrahand again.
+  std::set_terminate([] {
+    std::set_terminate(std::abort);
+    panel_takes_buttons(false);
+    Logger::write("Panel: stopped by an error\n");
+    diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_ShouldNotHappen));
+  });
   panel();
   if (R_SUCCEEDED(clock)) timeExit();
   if (R_SUCCEEDED(random)) csrngExit();

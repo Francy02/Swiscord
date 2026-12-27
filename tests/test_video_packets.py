@@ -72,7 +72,8 @@ struct VoiceConnection {
   std::mutex rtpSendLock;
   struct MediaStats {
     std::atomic<uint32_t> packets{0}, receiverReports{0}, nacks{0}, keyframeRequests{0}, transportFeedback{0},
-      otherPackets{0}, sendUs{0}, lost{0}, requested{0}, resent{0}, unreadable{0};
+      otherPackets{0}, sendUs{0}, lost{0}, requested{0}, resent{0}, unreadable{0}, missing{0};
+    mutable std::atomic<uint32_t> silenceMs{0}; int64_t lastArrival = 0;
   } stats, *raw = &stats;
   struct { MediaStats* p; MediaStats* operator->() { return p; } MediaStats* get() { return p; } } mediaStats{&stats};
   struct {
@@ -93,6 +94,7 @@ struct VoiceConnection {
   void sendAudioData(uint8_t*&, const std::size_t&, const std::size_t&);
   void sendStreamAudio(const uint8_t*, std::size_t, uint32_t, uint64_t);
   void sendVideoRtpPacket(const uint8_t*, std::size_t, uint32_t, bool);
+  static void readArrivals(MediaStats&, const uint8_t*, std::size_t);
 MEMBERS
 };
 '''
@@ -203,6 +205,36 @@ int main() {
   both[2] = both[3] = 0;
   v.handleMediaFeedback(rtcp(v, both));
 
+  // When the packets reached the server. reference is in units of 64 ms.
+  const auto arrivals = [](uint32_t reference, uint16_t count, const std::vector<uint8_t>& rest) {
+    std::vector<uint8_t> p = {0x8F, 205, 0, 0, 0, 0, 0, 1, 0, 0, 3, 0xE9, 0, 1, uint8_t(count >> 8), uint8_t(count),
+      uint8_t(reference >> 16), uint8_t(reference >> 8), uint8_t(reference), 0};
+    p.insert(p.end(), rest.begin(), rest.end());
+    while (p.size() % 4) p.push_back(0);
+    p[3] = uint8_t(p.size() / 4 - 1);
+    return p;
+  };
+  const uint32_t seen = v.stats.transportFeedback;
+  // A run of three, 1 ms, 10 ms and 40 ms after one another.
+  v.handleMediaFeedback(rtcp(v, arrivals(1000, 3, {0x20, 3, 4, 40, 160})));
+  CHECK(v.stats.transportFeedback == seen + 1 && v.stats.silenceMs == 40 && v.stats.missing == 0);
+  // One bit each: here, missing, here. 128 ms later: 128 - 51 + 2 = 79, then 5.
+  v.handleMediaFeedback(rtcp(v, arrivals(1002, 3, {0xA8, 0, 8, 20})));
+  CHECK(v.stats.silenceMs == 79 && v.stats.missing == 1 && v.stats.silenceMs.exchange(0) == 79);
+  // Two bits each: a long one, then one that arrived before it.
+  v.handleMediaFeedback(rtcp(v, arrivals(1002, 2, {0xE8, 0, 0x03, 0xE8, 0xFF, 0x00})));
+  CHECK(v.stats.silenceMs == 243 && v.stats.lastArrival == 1002 * 256 + 1000);
+  // Damaged: nothing is read beyond the end, and it always ends.
+  for (int i = 0; i < 3000; ++i) {
+    std::vector<uint8_t> noise(4 + i % 40);
+    for (auto& byte : noise) byte = uint8_t(std::rand());
+    auto packet = arrivals(uint32_t(std::rand()), uint16_t(std::rand()), noise);
+    packet.resize(8 + std::rand() % (packet.size() - 7));
+    const auto exact = std::make_unique<uint8_t[]>(packet.size());
+    std::copy(packet.begin(), packet.end(), exact.get());
+    VoiceConnection::readArrivals(v.stats, exact.get(), packet.size());
+  }
+
   // Audio of the stream, and sender reports that give both one clock.
   auto open = [&](const std::vector<uint8_t>& p, size_t clear) {
     uint8_t nonce[24] = {};
@@ -249,7 +281,7 @@ with tempfile.TemporaryDirectory(prefix="swiscord-video-packets-") as temp:
         + "".join(method(m) for m in (
             "std::size_t VoiceConnection::buildVideoPacket", "void VoiceConnection::sendVideoRtpPacket",
             "void VoiceConnection::resendVideoPacket", "void VoiceConnection::flushVideoBatch",
-            "void VoiceConnection::handleMediaFeedback", "void VoiceConnection::sendVideoSenderReport",
+            "void VoiceConnection::readArrivals", "void VoiceConnection::handleMediaFeedback", "void VoiceConnection::sendVideoSenderReport",
             "void VoiceConnection::sendSenderReport", "void VoiceConnection::sendAudioData",
             "void VoiceConnection::sendStreamAudio"))
         + checks)

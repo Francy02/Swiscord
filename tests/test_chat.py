@@ -56,6 +56,47 @@ int main() {
   assert(read("") == "[Contenuto non visibile qui]");
   assert(read("", "", 7) == "è entrato nel server.");
   assert(read("", R"(,"message_snapshots":[{"message":{"content":"altrove"}}])") == "[Inoltrato] altrove");
+  // Pictures: shown as they are, except in the notices over the game.
+  {
+    using Kind = IPCStruct::PictureKind;
+    const auto see = [](const std::string &more, const std::string &text = "") { ChatFeed feed; assert(feed.load("[" + message(1, text, more) + "]", 77) == 1); return feed; };
+    const auto media = [](const char *name, int w, int h, const std::string &link, const std::string &more = "") {
+      return "{\"filename\":\"" + std::string(name) + "\",\"width\":" + std::to_string(w) + ",\"height\":" + std::to_string(h) + ",\"proxy_url\":\"" + link + "\"" + more + "}"; };
+    const std::string good = "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3&", outside = "https://images-ext-1.discordapp.net/external/x/https/e.it/a.png", image = ",\"content_type\":\"image/png\"";
+    auto feed = see(",\"attachments\":[" + media("a.png", 1280, 720, good, image) + "]");
+    const auto &m = feed.messages()[0];
+    assert(!m.text[0] && m.picture_count == 1 && m.pictures[0].width == 1280 && m.pictures[0].height == 720 && m.pictures[0].kind == Kind::Still);
+    assert(feed.picture(1, 0) == good && feed.picture(1, 1).empty() && feed.picture(2, 0).empty());
+    // A notice, or the message it answers to: words only.
+    rapidjson::Document raw; const std::string text = message(1, "", ",\"attachments\":[" + media("a.png", 1280, 720, good, image) + "]"); raw.Parse(text.c_str());
+    IPCStruct::ChatMessage plain{}; assert(ChatFeed::parse(raw, 77, plain) && !strcmp(plain.text, "[Immagine] a.png") && plain.picture_count == 0);
+    // A video keeps its line, a GIF moves elsewhere, a spoiler stays hidden.
+    feed = see(",\"attachments\":[" + media("v.mp4", 640, 360, good, ",\"content_type\":\"video/mp4\"") + "," + media("g.gif", 9, 9, good, ",\"content_type\":\"image/gif\"") + "," + media("SPOILER_s.png", 9, 9, good, image) + "," + media("t.png", 9, 9, good, image + ",\"flags\":8") + "]", "ecco");
+    assert(!strcmp(feed.messages()[0].text, "ecco\n[Video] v.mp4\n[Immagine] SPOILER_s.png\n[Immagine] t.png") && feed.messages()[0].picture_count == 2 && feed.messages()[0].pictures[0].kind == Kind::Video && feed.messages()[0].pictures[1].kind == Kind::Moving);
+    // Ten at most, as Discord sends them, the others are named. Very large ones do not overflow.
+    std::string many; for (int i = 0; i < 12; ++i) many += (i ? "," : "") + media(("p" + std::to_string(i)).c_str(), 100000, 50000, good, image);
+    feed = see(",\"attachments\":[" + many + "]"); assert(feed.messages()[0].picture_count == 10 && !strcmp(feed.messages()[0].text, "[Immagine] p10\n[Immagine] p11") && feed.messages()[0].pictures[9].width == 16384 && feed.messages()[0].pictures[9].height == 8192 && feed.picture(1, 9) == good && feed.picture(1, 10).empty());
+    // Only from Discord's servers, whatever the message says.
+    for (const std::string bad : {"http://media.discordapp.net/a", "https://media.discordapp.net.evil.it/a", "https://evil.it/media.discordapp.net/", "https://evil.it#.discordapp.net/a", "https://a@evil.it:1/.discordapp.net/", "https://u:p@media.discordapp.net/a", "https://.discordapp.net", "https://media.discordapp.net/a b", "https://media.discordapp.net/a\\r\\nX: y", "", "https://media.discordapp.net/"}) {
+      const std::string link = bad == "https://media.discordapp.net/" ? bad + std::string(1100, 'x') : bad;
+      feed = see(",\"attachments\":[" + media("a.png", 10, 10, link, image) + "]"); assert(feed.messages()[0].picture_count == 0 && !strcmp(feed.messages()[0].text, "[Immagine] a.png") && feed.picture(1, 0).empty()); }
+    feed = see(",\"attachments\":[{\"filename\":\"a.png\",\"content_type\":\"image/png\",\"proxy_url\":\"" + good + "\"}," + media("b.png", -5, 10, good, image) + "]"); assert(feed.messages()[0].picture_count == 0);
+    // Previews of addresses: the address alone disappears, with other words it stays.
+    const auto embed = [&](const char *type, const char *part, int w, int h) { return std::string(",\"embeds\":[{\"type\":\"") + type + "\",\"url\":\"https://e.it/x\",\"title\":\"Titolo\",\"" + part + "\":" + media("", w, h, outside) + "}]"; };
+    feed = see(embed("gifv", "thumbnail", 498, 280), "https://e.it/x"); assert(!feed.messages()[0].text[0] && feed.messages()[0].picture_count == 1 && feed.messages()[0].pictures[0].kind == Kind::Moving && feed.picture(1, 0) == outside);
+    feed = see(embed("image", "thumbnail", 498, 280), "guarda https://e.it/x"); assert(!strcmp(feed.messages()[0].text, "guarda https://e.it/x") && feed.messages()[0].picture_count == 1);
+    feed = see(embed("video", "thumbnail", 1280, 720), "https://e.it/x"); assert(!strcmp(feed.messages()[0].text, "https://e.it/x\n[Link] Titolo") && feed.messages()[0].pictures[0].kind == Kind::Video);
+    feed = see(embed("rich", "thumbnail", 512, 256), ""); assert(!strcmp(feed.messages()[0].text, "[Link] Titolo") && feed.messages()[0].pictures[0].width == 80 && feed.messages()[0].pictures[0].height == 40);
+    feed = see(embed("rich", "image", 512, 256), ""); assert(feed.messages()[0].pictures[0].width == 512);
+    // Forwarded, then changed, then deleted: the addresses follow.
+    feed = see(",\"message_snapshots\":[{\"message\":{\"content\":\"altrove\",\"attachments\":[" + media("a.png", 8, 8, good, image) + "]}}]"); assert(!strcmp(feed.messages()[0].text, "[Inoltrato] altrove") && feed.picture(1, 0) == good);
+    rapidjson::Document edited; const std::string later = message(1, "senza"); edited.Parse(later.c_str()); assert(feed.edit(edited, 77) && feed.messages()[0].picture_count == 0 && feed.picture(1, 0).empty());
+    assert(feed.add(raw, 77) && feed.picture(1, 0) == good && feed.remove(1) && feed.picture(1, 0).empty());
+    // A long chat keeps only the addresses of the messages it has.
+    for (int i = 1; i <= 150; ++i) { rapidjson::Document one; const std::string body = message(i, "", ",\"attachments\":[" + media("a.png", 8, 8, good, image) + "]"); one.Parse(body.c_str()); feed.add(one, 77); }
+    assert(feed.messages().size() == 100 && feed.picture(150, 0) == good && feed.picture(51, 0) == good && feed.picture(50, 0).empty() && feed.picture(1, 0).empty());
+    feed.clear(); assert(feed.picture(150, 0).empty());
+  }
   std::string accents; for (int i = 0; i < 900; ++i) accents += "è";
   const std::string cut = read(accents);
   assert(cut.size() < 1200 && cut.substr(cut.size() - 3) == "..." && (cut.size() - 3) % 2 == 0);
@@ -159,6 +200,18 @@ int main() {
   assert(!chat.step());
   // Signing out forgets the key and what was waiting.
   chat.open("segreto", 77, 10); chat.send(10, "mai"); chat.forget(); assert(!chat.step());
+  // Another account writes while the last message of the first one is leaving: each has its own answer.
+  { std::vector<std::string> lost; chat.onLost([&](const std::string &reason) { lost.push_back(reason); chat.refresh(); });  // nothing is locked
+    chat.open("uno", 77, 10); chat.send(10, "vecchio"); const uint32_t sent = look().sent; answers = {{200, message(401, "vecchio")}};
+    meanwhile = [&] { chat.forget(); chat.open("due", 78, 12); chat.send(12, "nuovo"); }; assert(chat.step() && look().sending && page->total == 0 && page->sent == sent);
+    answers = {{200, message(402, "nuovo", "", 0, "12")}}; assert(chat.step() && asked.back().authorization == "due" && asked.back().path == "channels/12/messages" && asked.back().body == R"({"content":"nuovo"})");
+    assert(!look().sending && page->sent == sent + 1 && lost.empty());
+    // One that does not leave: on screen it is read there, otherwise somebody else has to say it.
+    const uint32_t failed = page->failed; chat.send(12, "perso"); look(); answers = {{0, ""}}; chat.step(); assert(look().failed == failed + 1 && page->error[0] && lost.empty());
+    chat.send(12, "perso"); now_ms += 2500; answers = {{0, ""}}; chat.step(); assert(lost.size() == 1 && strstr(lost[0].c_str(), "non inviato"));
+    chat.send(12, "perso"); chat.close(); answers = {{403, "{}"}}; chat.step(); assert(lost.size() == 2 && strstr(lost[1].c_str(), "permesso di scrivere"));
+    chat.open("due", 78, 12); chat.send(12, "perso"); chat.open("due", 78, 13); const uint32_t others = look().failed; answers = {{0, ""}}; chat.step(); assert(lost.size() == 2 && look().failed == others + 1 && !page->error[0] && !page->sending);
+    chat.onLost(nullptr); }
 
   // Never more than a hundred, whatever happens.
   chat.open("k", 77, 11); answers.push_back({200, list(1000, 30)}); chat.step();
@@ -198,6 +251,43 @@ int main() {
   assert(DiscordLists::parse(R"([{"id":"1","name":"v","type":2,"position":0},{"id":"2","name":"t","type":0,"position":9},{"id":"3","name":"n","type":5,"position":4},{"id":"4","type":15},{"id":"5","type":13}])", all, 10, 50));
   DiscordLists::sort_channels(all);
   assert(all.size() == 3 && all[0].id == 3 && all[1].id == 2 && all[2].id == 1);
+
+  // A screenshot: Discord says where, it goes there, and then the message.
+  {
+    asked.clear(); answers.clear();
+    std::vector<std::string> taken; std::deque<int> results; size_t size = 654321;
+    ChatService with([](const std::string &a, const char *method, const std::string &path, const std::string &body) {
+      asked.push_back({a, method, path, body}); if (meanwhile) { auto f = meanwhile; meanwhile = nullptr; f(); }
+      assert(!answers.empty()); auto reply = answers.front(); answers.pop_front(); return reply; }, [] { return now_ms; },
+      {[&](const std::string &id) { assert(id == "foto"); return size; }, [](const std::string &) { return std::string("screenshot.jpg"); },
+       [&](const std::string &address, const std::string &id) { taken.push_back(address + "|" + id); assert(!results.empty()); const int status = results.front(); results.pop_front(); return ChatService::Reply{status}; }});
+    auto state = [&]() -> IPCStruct::ChatPage & { with.fill({0, 0}, *page); return *page; };
+    const std::string where = R"({"attachments":[{"id":"0","upload_url":"https://up.example/a?key=1","upload_filename":"abc/screenshot.jpg"}]})";
+    with.open("segreto", 77, 7); answers.push_back({200, "[]"}); with.step(); asked.clear();
+    with.send(7, "", "foto"); assert(state().sending); answers.push_back({200, where}); assert(with.step());
+    assert(asked.size() == 1 && asked[0].method == "POST" && asked[0].path == "channels/7/attachments" && asked[0].body == R"({"files":[{"id":"0","filename":"screenshot.jpg","file_size":654321}]})" && taken.empty());
+    results = {200}; assert(with.step() && asked.size() == 1 && taken.size() == 1 && taken[0] == "https://up.example/a?key=1|foto" && state().sending);
+    answers.push_back({200, message(500, "")}); assert(with.step());
+    assert(asked[1].path == "channels/7/messages" && asked[1].body == R"({"content":"","attachments":[{"id":"0","filename":"screenshot.jpg","uploaded_filename":"abc/screenshot.jpg"}]})");
+    assert(state().sent == 1 && !page->sending && page->total == 1 && !page->error[0] && !with.step());
+    // With words, and Discord asking to wait each time: nothing is done twice.
+    with.send(7, "guarda", "foto"); answers = {{429, "", 1500}}; with.step(); assert(!with.step()); now_ms += 1600; answers = {{200, where}}; results = {200}; with.step(); with.step();
+    answers = {{429, "", 1500}}; with.step(); now_ms += 1600; answers = {{200, message(501, "guarda")}}; with.step(); assert(taken.size() == 2 && state().sent == 2 && asked.back().body.find(R"("content":"guarda")") != std::string::npos);
+    // The network goes away: once more from the beginning, then it is said.
+    with.send(7, "", "foto"); answers = {{200, where}, {200, where}}; results = {0, 503}; with.step(); with.step(); assert(!with.step() && state().sending); now_ms += 1100; with.step(); with.step();
+    assert(answers.empty() && results.empty() && state().failed == 1 && !page->sending && strstr(page->error, "Screenshot non inviato")); assert(!with.step());
+    // It may not be sent here, it is gone, the answer is something else: no other request.
+    with.send(7, "", "foto"); answers = {{403, "{}"}}; with.step(); assert(state().failed == 2 && strstr(page->error, "immagini"));
+    with.send(7, "", "foto"); size = 0; assert(with.step() && state().failed == 3 && strstr(page->error, "non c'è più") && answers.empty()); size = 5;
+    for (const char *bad : {"", "{}", R"({"attachments":[]})", R"({"attachments":[{"upload_url":"http://up.example/","upload_filename":"a"}]})", R"({"attachments":[{"upload_url":"https://up.example/"}]})", R"({"attachments":[3]})"}) {
+      const uint32_t failed = state().failed; with.send(7, "", "foto"); answers = {{200, bad}}; with.step(); assert(state().failed == failed + 1 && page->error[0] && !page->sending); }
+    // Closed while it leaves: it arrives in its own chat. Another account: it stays here.
+    with.send(7, "", "foto"); with.close(); answers = {{200, where}, {200, message(502, "")}}; results = {200}; with.step(); with.step(); with.step(); assert(asked.back().path == "channels/7/messages" && answers.empty());
+    with.open("segreto", 77, 7); answers = {{200, "[]"}}; with.step(); with.send(7, "", "foto"); answers = {{200, where}}; meanwhile = [&] { with.forget(); }; assert(with.step() && !with.step() && taken.size() == 5);
+    // Without an album nobody can send one.
+    ChatService none([](const std::string &, const char *, const std::string &, const std::string &) { return ChatService::Reply{200, "[]"}; }, [] { return now_ms; });
+    none.open("a", 1, 7); none.step(); none.send(7, "", "foto"); none.step(); none.fill({0, 0}, *page); assert(page->failed == 1 && page->error[0]);
+  }
 
   // Pictures: within their space, the ones not used go first.
   PictureStore store(100000);

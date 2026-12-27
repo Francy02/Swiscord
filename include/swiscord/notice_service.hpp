@@ -144,6 +144,18 @@ class NoticeService {
     return true;
   }
 
+  // The notice of a call (Sound::Ring) is repeated while it rings: each one takes
+  // the place of the one before, and nothing is left when it ends.
+  void callOver() {
+    std::scoped_lock lock(_mutex);
+    _waiting.erase(std::remove_if(_waiting.begin(), _waiting.end(),
+                                  [](const Waiting &item) {
+                                    return item.sound == Sound::Ring;
+                                  }),
+                   _waiting.end());
+    _call_over = true;
+  }
+
   // Secret: only for the requests.
   void account(const std::string &authorization) {
     std::scoped_lock lock(_mutex);
@@ -153,6 +165,7 @@ class NoticeService {
     std::scoped_lock lock(_mutex);
     _authorization.clear();
     _waiting.clear();
+    _call_over = true;
     _counts.forget();
   }
 
@@ -185,18 +198,21 @@ class NoticeService {
       tidy(now);
     }
     Waiting notice;
-    bool found = false;
+    bool found = false, over = false;
     {
       std::scoped_lock lock(_mutex);
+      std::swap(over, _call_over);
       if (!_waiting.empty()) {
         notice = std::move(_waiting.front());
         _waiting.pop_front();
         found = true;
       }
     }
+    if (over) removeCall();
     if (found) {
       const bool shown = show(notice);
-      if (_ring) _ring(notice.sound, shown);
+      // A call rings by itself, for as long as it takes.
+      if (_ring && notice.sound != Sound::Ring) _ring(notice.sound, shown);
       return true;
     }
     return acknowledge() || resolve(now);
@@ -228,13 +244,20 @@ class NoticeService {
   mutable std::mutex _mutex;  // never held during a request
   std::string _authorization;
   std::deque<Waiting> _waiting;
+  bool _call_over = false;
   MentionCounts _counts;
 
   static constexpr char prefix[] = "swiscord";
 
   // Only used by step().
   std::vector<Shown> _shown;
+  std::string _call_notice;  // its file
   int64_t _next_tidy = 0, _next_resolve = 0;
+
+  void removeCall() {
+    if (!_call_notice.empty()) remove(_call_notice.c_str());
+    _call_notice.clear();
+  }
 
   // Ultrahand looks for the extension: with the final name the file is already
   // complete. The picture has the name of the file up to the dash.
@@ -256,6 +279,10 @@ class NoticeService {
     }
     const std::string path =
         _folder + name + "-" + std::to_string(_tick());
+    if (notice.sound == Sound::Ring) {
+      removeCall();
+      _call_notice = path + ".notify";
+    }
     std::string title = notice.title;
     const bool timed = _timed && _timed(title);
     if (!write(path + ".tmp",

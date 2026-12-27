@@ -29,7 +29,7 @@ namespace SleepyDiscord {
 
 		JSONStructStart
 			std::make_tuple(
-				json::pair(&VoiceState::serverID , "guild_id"  , json::OPTIONAL_FIELD ),
+				json::pair(&VoiceState::serverID , "guild_id"  , json::OPTIONAL_NULLABLE_FIELD ),
 				json::pair(&VoiceState::channelID, "channel_id", json::NULLABLE_FIELD ),
 				json::pair(&VoiceState::userID   , "user_id"   , json::REQUIRIED_FIELD),
 				json::pair(&VoiceState::sessionID, "session_id", json::REQUIRIED_FIELD),
@@ -84,7 +84,8 @@ namespace SleepyDiscord {
 	Voice Server Update Event Fields
 	Field     Type       Description
 	token     string     voice connection token
-	guild_id  snowflake  the guild this voice server update is for
+	guild_id  ?snowflake the guild this voice server update is for, null in a private call
+	channel_id snowflake the private channel, only in a private call
 	endpoint  string     the voice server host
 	*/
 	struct VoiceServerUpdate : DiscordObject {
@@ -95,12 +96,14 @@ namespace SleepyDiscord {
 		//VoiceServerUpdate(const json::Values values);
 		std::string token;
 		Snowflake<Server> serverID;
+		Snowflake<Channel> channelID;
 		std::string endpoint;
 		//const static std::initializer_list<const char*const> fields;
 		JSONStructStart
 			std::make_tuple(
 				json::pair(&VoiceServerUpdate::token   , "token"   , json::REQUIRIED_FIELD),
-				json::pair(&VoiceServerUpdate::serverID, "guild_id", json::REQUIRIED_FIELD),
+				json::pair(&VoiceServerUpdate::serverID, "guild_id", json::OPTIONAL_NULLABLE_FIELD),
+				json::pair(&VoiceServerUpdate::channelID, "channel_id", json::OPTIONAL_NULLABLE_FIELD),
 				json::pair(&VoiceServerUpdate::endpoint, "endpoint", json::NULLABLE_FIELD)
 			);
 		JSONStructEnd

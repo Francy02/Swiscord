@@ -25,8 +25,7 @@ namespace SleepyDiscord {
 		// Ending a stream must not leave the voice channel.
 		if (context.goLive)
 			return "{\"op\":19,\"d\":{\"stream_key\":\"" + context.streamKey + "\"}}";
-		const std::string& guild = context.serverID;
-		return "{\"op\":4,\"d\":{\"guild_id\":\"" + guild + "\",\"channel_id\":null,"
+		return "{\"op\":4,\"d\":{\"guild_id\":" + VoiceContext::guildField(context.serverID) + ",\"channel_id\":null,"
 			"\"self_mute\":false,\"self_deaf\":false,\"self_video\":false}}";
 	}
 
@@ -46,6 +45,8 @@ namespace SleepyDiscord {
 			origin->disconnect(1000, "", connection);
 		if (heart.isValid())
 			heart.stop(); //Kill
+		if (aloneTimer.isValid())
+			aloneTimer.stop();
 		speechTimer.stop();
 		listenTimer.stop();
 		//deal with raw pointers
@@ -216,6 +217,7 @@ namespace SleepyDiscord {
 			}
 			notifyCryptoState(4);
 			enableAudioIfReady();
+			waitForOthers();
 			break;
 		case SPEAKING: {
 			if (!d.IsObject() || !d.HasMember("ssrc") || !d["ssrc"].IsUint() ||
@@ -253,6 +255,7 @@ namespace SleepyDiscord {
 				break;
 			Snowflake<User> user_id = d["user_id"];
 			if (dave) dave->removeUser(user_id.string());
+			waitForOthers();
 			std::lock_guard<std::mutex> ssrcGuard(ssrcLock);
 			auto it = userSSRCs.find(user_id.number());
 			if (it != userSSRCs.end()) {
@@ -317,6 +320,23 @@ namespace SleepyDiscord {
 		if (!dave || !dave->processBinary(message, length)) { failEncryption(); return; }
 		notifyCryptoState(message[2]);
 		enableAudioIfReady();
+		waitForOthers();
+	}
+
+	// In an empty channel nothing follows the external sender (25): the group is
+	// made with the next person. Give Discord the time to say who is there, then
+	// go in. A stream instead starts with its first viewer.
+	void VoiceConnection::waitForOthers() {
+		if (context.goLive || encryptionFailed || !dave || dave->ready()) return;
+		if (aloneTimer.isValid()) aloneTimer.stop();
+		aloneTimer = origin->schedule([this]() { this->enterAlone(); }, 1500);
+	}
+
+	void VoiceConnection::enterAlone() {
+		if (encryptionFailed || !dave || !dave->enterAlone()) return;
+		enteredAlone = true;
+		notifyCryptoState(0);
+		enableAudioIfReady();
 	}
 
 	void VoiceConnection::failEncryption() {
@@ -331,6 +351,11 @@ namespace SleepyDiscord {
 	}
 
 	void VoiceConnection::enableAudioIfReady() {
+		// The silence that opens a call could not be sent while alone.
+		if (enteredAlone && dave && dave->canSend()) {
+			enteredAlone = false;
+			silenceCounter = 0;
+		}
 		if (!audioStarted && !encryptionFailed && (state & State::ABLE) == State::ABLE && dave && dave->ready()) {
 			audioStarted = true;
 			if (context.eventHandler) context.eventHandler->onReady(*this);
@@ -374,7 +399,15 @@ namespace SleepyDiscord {
 		origin->send(heartbeat, connection);
 		if (heartbeatPending < 0) heartbeatPending = monotonicMs();
 
-		(void)includeUDP; // v8 needs only websocket heartbeats, not legacy UDP keepalive.
+		// Alone nothing goes out, and the router would soon stop letting in the voice
+		// of whoever comes next. The same packet as other Discord libraries.
+		if (includeUDP && !context.goLive && (state & State::ABLE) == State::ABLE &&
+		    dave && dave->ready() && !dave->canSend()) {
+			uint8_t packet[8];
+			++keepAlives;
+			for (int i = 0; i < 8; ++i) packet[i] = static_cast<uint8_t>(keepAlives >> (8 * i));
+			UDP.send(packet, sizeof(packet));
+		}
 
 		if (context.eventHandler != nullptr)
 			context.eventHandler->onHeartbeat(*this);
@@ -625,7 +658,7 @@ namespace SleepyDiscord {
 			"{"
 				"\"op\":4,"
 				"\"d\":{"
-					"\"guild_id\":\""; stateUpdate += context.serverID; stateUpdate += "\","
+					"\"guild_id\":"; stateUpdate += VoiceContext::guildField(context.serverID); stateUpdate += ","
 					"\"channel_id\":\""; stateUpdate += context.channelID; stateUpdate += "\","
 					"\"self_mute\":false,"
 					"\"self_deaf\":false,"
@@ -871,6 +904,46 @@ namespace SleepyDiscord {
 		UDP.setReceiveHandler([this](const std::vector<uint8_t>& data) { handleMediaFeedback(data); });
 	}
 
+	// Transport-wide feedback (draft-holmer-rmcat-transport-wide-cc-extensions-01):
+	// which packets arrived, and the time between one and the next.
+	void VoiceConnection::readArrivals(MediaStats& stats, const uint8_t* packet, std::size_t length) {
+		if (length < 20) return;
+		const std::size_t count = static_cast<std::size_t>(packet[14]) << 8 | packet[15];
+		const int32_t reference = static_cast<int32_t>(static_cast<uint32_t>(packet[16]) << 24 |
+			static_cast<uint32_t>(packet[17]) << 16 | static_cast<uint32_t>(packet[18]) << 8) >> 8;
+		// 0 = missing, 1 = one byte of time, 2 = two bytes.
+		std::vector<uint8_t> symbols;
+		std::size_t at = 20;
+		while (symbols.size() < count) {
+			if (at + 2 > length) return;
+			const unsigned chunk = static_cast<unsigned>(packet[at]) << 8 | packet[at + 1];
+			at += 2;
+			if (!(chunk & 0x8000))
+				symbols.insert(symbols.end(),
+					std::min<std::size_t>(chunk & 0x1FFF, count - symbols.size()), chunk >> 13 & 3);
+			else if (chunk & 0x4000)
+				for (int bit = 12; bit >= 0; bit -= 2) symbols.push_back(chunk >> bit & 3);
+			else
+				for (int bit = 13; bit >= 0; --bit) symbols.push_back(chunk >> bit & 1);
+		}
+		symbols.resize(count);
+		int64_t now = static_cast<int64_t>(reference) * 256;
+		for (const uint8_t symbol : symbols) {
+			if (!symbol) {
+				++stats.missing;
+				continue;
+			}
+			if (symbol > 2 || at + symbol > length) return;
+			now += symbol == 1 ? packet[at]
+				: static_cast<int16_t>(static_cast<uint16_t>(packet[at]) << 8 | packet[at + 1]);
+			at += symbol;
+			const int64_t silence = (now - stats.lastArrival) / 4;
+			if (stats.lastArrival && silence > stats.silenceMs && silence < 60000)
+				stats.silenceMs = static_cast<uint32_t>(silence);
+			stats.lastArrival = std::max(stats.lastArrival, now);
+		}
+	}
+
 	void VoiceConnection::handleMediaFeedback(const std::vector<uint8_t>& data) {
 		MediaStats* stats = mediaStats.get();
 		if (data.size() < 8 || (data[0] >> 6) != 2 || data[1] < 200 || data[1] > 206) return;
@@ -918,7 +991,10 @@ namespace SleepyDiscord {
 							if (word(item) >> bit & 1) resendVideoPacket(static_cast<uint16_t>(first + bit + 1));
 					}
 				}
-				else if (format == 15) ++stats->transportFeedback;
+				else if (format == 15) {
+					++stats->transportFeedback;
+					readArrivals(*stats, rtcp.data() + at, end - at);
+				}
 				else ++stats->otherPackets;
 				break;
 			case 206: // PLI (1) and FIR (4), as opposed to REMB (15).

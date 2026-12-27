@@ -2,12 +2,20 @@
 
 #include <strings.h>
 
+#include <algorithm>
+#include <common/logger.hpp>
 #include <cstdio>
+#include <cstring>
 
 extern "C" {
 u32 __nx_applet_type = AppletType_None;
 // The library takes 8 MB for the graphics driver. We only show pictures.
 u32 __nx_nv_transfermem_size = 0x40000;
+
+// Where the memory of malloc ends.
+extern char *fake_heap_end;
+
+static u64 loader_heap = 0;  // as it was, when we made it larger
 
 // Only the services the panel uses: it shares its memory with the loader.
 void __appInit(void) {
@@ -33,34 +41,43 @@ void __appExit(void) {
   hidExit();
   fsdevUnmountAll();
   fsExit();
+  // Nothing of ours runs after this. If it fails, the next panel finds it.
+  void *start = nullptr;
+  if (loader_heap) svcSetHeapSize(&start, loader_heap);
 }
 }
-
-namespace {
-// hid:sys 503, EnableAppletToGetInput: the library only knows the form for the
-// program that calls it.
-void allow_buttons(u64 process, bool allow) {
-  const struct {
-    u8 allow;
-    u8 padding[7];
-    u64 process;
-  } in = {allow, {}, process};
-  serviceDispatchIn(hidsysGetServiceSession(), 503, in);
-}
-}  // namespace
 
 namespace Console {
 
-void take_buttons(bool take) {
-  u64 process = 0;
-  // The HOME menu and the other system screens, then the game.
-  for (u64 program = 0x0100000000001000; program < 0x0100000000001020;
-       ++program)
-    if (R_SUCCEEDED(pmdmntGetProcessId(&process, program)) && process)
-      allow_buttons(process, !take);
-  if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&process)) && process)
-    allow_buttons(process, !take);
-  allow_buttons(0, true);  // us
+size_t more_memory(size_t bytes) {
+  const size_t given = envGetHeapOverrideSize();
+  const u64 end = reinterpret_cast<u64>(fake_heap_end);
+  u64 start = 0;
+  MemoryInfo last{}, next{};
+  u32 page = 0;
+  // Ours must be the last piece of the heap, or what is added is not next to it.
+  if (!given || loader_heap ||
+      R_FAILED(svcGetInfo(&start, InfoType_HeapRegionAddress,
+                          CUR_PROCESS_HANDLE, 0)) ||
+      end <= start || (end - start) % 0x200000 ||
+      R_FAILED(svcQueryMemory(&last, &page, end - 1)) ||
+      last.type != MemType_Heap || R_FAILED(svcQueryMemory(&next, &page, end)))
+    return given;
+  const u64 before = end - start;
+  if (next.type == MemType_Heap) {  // the panel before us could not return it
+    bytes = std::min<u64>(bytes, next.addr + next.size - end);
+    std::memset(fake_heap_end, 0, bytes);
+  } else {
+    void *same = nullptr;
+    const Result rc = svcSetHeapSize(&same, before + bytes);
+    if (R_FAILED(rc)) {
+      Logger::write("No more memory for the panel: 0x%x\n", rc);
+      return given;
+    }
+  }
+  loader_heap = before;
+  fake_heap_end += bytes;
+  return given + bytes;
 }
 
 u64 parse_combo(const std::string &text) {

@@ -527,7 +527,9 @@ namespace SleepyDiscord {
 		// socket that died without telling. The session is resumed.
 		void networkRestored();
 		// Without a voice connection: Discord may still count us in the channel.
-		void leaveVoice(Snowflake<Server> server);
+		void leaveVoice(Snowflake<Server> server);  // no server: the private call
+		// The answer is a CALL_CREATE, only if there is a call in that private channel.
+		bool requestCall(Snowflake<Channel> channel);
 		virtual void send(std::string /*message*/, WebsocketConnection& /*connection*/) {}
 		virtual void sendBinary(std::string /*message*/, WebsocketConnection& /*connection*/) {}
 		virtual void disconnect(unsigned int /*code*/, const std::string /*reason*/, WebsocketConnection& /*connection*/) {}

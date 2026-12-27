@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(swiscord VERSION 1.1.0 LANGUAGES C CXX ASM)
+project(swiscord VERSION 1.2.0 LANGUAGES C CXX ASM)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,8 +21,8 @@ target_include_directories(core PUBLIC include)
 target_link_libraries(core PUBLIC sleepy-discord wslay http-parser
         switch::mbedtls switch::zlib switch::libnx)
 
-# In the module a strange event of Discord is thrown away, and not the module
-# with it. App and panel, which have less memory, ask only the module.
+# A strange event of Discord is thrown away, and not the module with it. In app
+# and panel a picture that finds no memory is given up, and nothing else.
 target_compile_options(sleepy-discord PRIVATE -fexceptions)
 target_compile_options(core PRIVATE -fexceptions)
 
@@ -35,10 +35,17 @@ set_source_files_properties(ui/src/assets.s PROPERTIES
 add_library(ui STATIC ${ui_sources} ui/src/assets.s)
 target_include_directories(ui PUBLIC ui/src PRIVATE third_party/stb)
 target_link_libraries(ui PUBLIC core switch::png)
+target_compile_options(ui PUBLIC -fexceptions)
+
+# What starts with the console: it starts the module, if there is memory for it.
+add_executable(starter sysmodule/src/starter.cpp)
+target_compile_options(starter PRIVATE -Os)
+target_link_libraries(starter switch::libnx)
+nx_module(starter starter.nsp ${CMAKE_SOURCE_DIR}/sysmodule/starter.json)
 
 # The background module: connection, voice, notices and stream.
-add_executable(sysmodule sysmodule/src/main.cpp sysmodule/src/ipc_server.cpp)
-target_compile_options(sysmodule PRIVATE -fexceptions)
+add_executable(sysmodule sysmodule/src/main.cpp sysmodule/src/ipc_server.cpp
+        sysmodule/src/module_memory.cpp)
 target_link_libraries(sysmodule ui)
 nx_module(sysmodule sysmodule.nsp ${CMAKE_SOURCE_DIR}/sysmodule/sysmodule.json)
 

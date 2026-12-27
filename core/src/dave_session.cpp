@@ -304,6 +304,21 @@ bool DaveSession::ready() const noexcept {
   return impl->valid && impl->configured && impl->audioReady;
 }
 
+bool DaveSession::enterAlone() noexcept {
+  std::lock_guard<std::mutex> lock(impl->mutex);
+  if (!impl->valid || !impl->configured || impl->audioReady || !impl->external ||
+      impl->group || !impl->transitions.empty() || impl->recognized.size() != 1)
+    return false;
+  // encrypt() still refuses everything: the version is not 0 and there is no key.
+  return impl->audioReady = true;
+}
+
+bool DaveSession::canSend() const noexcept {
+  std::lock_guard<std::mutex> lock(impl->mutex);
+  return impl->valid && impl->audioReady &&
+         (!impl->version || daveEncryptorHasKeyRatchet(impl->encryptor.get()));
+}
+
 void DaveSession::stop() noexcept {
   std::lock_guard<std::mutex> lock(impl->mutex);
   impl->valid = impl->audioReady = false;

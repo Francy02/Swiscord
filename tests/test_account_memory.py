@@ -80,6 +80,10 @@ class SwiscordClient {
   bool fillChannels(const SleepyDiscord::Snowflake<SleepyDiscord::Server> &);
   const std::vector<IPCStruct::DiscordChannel> &getCachedChannels(int64_t);
   void onEditVoiceState(const SleepyDiscord::VoiceState &);
+  int asked_people = 0; void knowPeople() { ++asked_people; }
+  // Private calls have a test of their own: tests/test_private_calls.py
+  struct Calls { void quiet(int64_t, int64_t) {} } *_calls = nullptr; void updateIncoming() {}
+  IPCStruct::DiscordUser person(int64_t user) const { return IPCStruct::create_discord_user(user, user == 41 ? "Anna" : "", ""); }
   void onMemberChunk(SleepyDiscord::Snowflake<SleepyDiscord::Server>, std::vector<SleepyDiscord::ServerMember>);
 };
 '''
@@ -139,6 +143,18 @@ int main() {
   member.user.globalName = "Marco";
   client.onMemberChunk(state.serverID, {member});
   assert(!strcmp(client._voice_members.entries()[0].user.name, "Marco"));
+  // Private calls have no server and do not tell the names.
+  SleepyDiscord::VoiceState call;
+  call.channelID = std::string("501");
+  call.userID = std::string("41");
+  client.onEditVoiceState(call);
+  assert(client.asked_people == 0 && !strcmp(client._voice_members.get(IPCStruct::direct_messages, 41)->user.name, "Anna"));
+  call.userID = std::string("42");
+  client.onEditVoiceState(call);
+  assert(client.asked_people == 1 && client._voice_members.others(501, 41) == 1);
+  call.channelID = {};
+  client.onEditVoiceState(call);
+  assert(client.asked_people == 1 && !client._voice_members.get(IPCStruct::direct_messages, 42));
   for (int i = 2; i <= 10000; ++i) {
     state.channelID = std::to_string(i % 50 + 1);
     state.userID = std::to_string(i);

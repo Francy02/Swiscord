@@ -3,6 +3,7 @@
 #include <switch.h>
 
 #include <algorithm>
+#include <common/careful.hpp>
 #include <common/language.hpp>
 #include <common/logger.hpp>
 #include <cstring>
@@ -14,8 +15,11 @@ uint64_t now_ms() { return armTicksToNs(armGetSystemTick()) / 1000000; }
 
 Session::Session(std::shared_ptr<IPCClient> module)
     : _module(std::move(module)),
-      _thread(this, [](Session *self) { self->work(); }, 0x20000,
-              true, 0x2E) {
+      _thread(this,
+              [](Session *self) {
+                careful("Interface", [self] { self->work(); });
+              },
+              0x20000, true, 0x2E) {
   _thread.start();
 }
 
@@ -61,6 +65,14 @@ void Session::join(int64_t server, int64_t channel) {
   send("", [=](IPCClient &m) { m.joinVoiceChannel(server, channel); });
 }
 
+void Session::callChat(int64_t channel) {
+  send("", [=](IPCClient &m) { m.callPrivateChat(channel); });
+}
+
+void Session::declineCall(int64_t channel) {
+  send("", [=](IPCClient &m) { m.declineCall(channel); });
+}
+
 void Session::leave() {
   send("", [](IPCClient &m) { m.disconnectVoiceChannel(); });
 }
@@ -83,9 +95,75 @@ void Session::olderChat() {
   send("older", [](IPCClient &m) { m.loadOlderChat(); });
 }
 
-void Session::sendChat(int64_t channel, const std::string &text) {
+void Session::sendChat(int64_t channel, const std::string &text,
+                       const std::string &screenshot) {
   change([](Model &model) { model.chat.sending = true; });
-  send("", [=](IPCClient &m) { m.sendChat(channel, text); });
+  send("", [=](IPCClient &m) { m.sendChat(channel, text, screenshot); });
+}
+
+void Session::openAlbum(bool open) {
+  change([](Model &model) { model.album = {}; });
+  if (open) olderScreenshots();
+}
+
+void Session::olderScreenshots() {
+  send("album", [this](IPCClient &m) { readAlbum(m); });
+}
+
+// The ones after those we have.
+void Session::readAlbum(IPCClient &module) {
+  Album album;
+  {
+    std::scoped_lock lock(_mutex);
+    album = _model.album;
+  }
+  auto all = std::make_shared<std::vector<IPCStruct::Screenshot>>();
+  if (album.shots) *all = *album.shots;
+  const std::string last = all->empty() ? "" : all->back().id;
+  auto page = std::make_unique<IPCStruct::ScreenshotPage>();
+  module.getScreenshots(last, *page);
+  const size_t size = std::min<size_t>(page->size, std::size(page->items));
+  all->insert(all->end(), page->items, page->items + size);
+  change([&](Model &model) {
+    // Closed, or opened again, in the meantime.
+    if (model.album.shots != album.shots) return;
+    model.album.loaded = true;
+    model.album.readable = page->readable || !last.empty();
+    model.album.more =
+        page->more && size && all->size() < IPCStruct::max_screenshots;
+    model.album.shots = std::move(all);
+  });
+}
+
+void Session::searchGifs(const std::string &words) {
+  // The app and the panel must not take the answer of each other.
+  _gif_serial = std::max(_gif_serial + 1, static_cast<uint32_t>(now_ms()));
+  const uint32_t serial = _gif_serial;
+  change([serial](Model &model) {
+    model.gifs = {};
+    model.gifs.serial = serial;
+  });
+  send("gifs", [=](IPCClient &m) { m.searchGifs(serial, true, words); });
+}
+
+void Session::closeGifs() {
+  change([](Model &model) { model.gifs = {}; });
+  send("gifs", [](IPCClient &m) { m.searchGifs(0, false, ""); });
+}
+
+void Session::pollGifs(uint32_t serial) {
+  auto page = std::make_unique<IPCStruct::GifPage>();
+  _module->getGifs(*page);
+  if (page->serial != serial || !page->loaded) return;
+  const size_t size = std::min<size_t>(page->size, std::size(page->items));
+  auto found = std::make_shared<std::vector<IPCStruct::Gif>>(
+      page->items, page->items + size);
+  change([&](Model &model) {
+    if (model.gifs.serial != serial) return;  // another search meanwhile
+    model.gifs.loaded = true;
+    model.gifs.error = page->error;
+    model.gifs.found = std::move(found);
+  });
 }
 
 void Session::setVoiceMode(bool muted, bool deafened) {
@@ -229,10 +307,12 @@ void Session::work() {
 
 void Session::poll(uint64_t now) {
   int64_t server, chat;
+  uint32_t gifs;
   {
     std::scoped_lock lock(_mutex);
     server = _model.server;
     chat = _model.chat.channel;
+    gifs = _model.gifs.loaded ? 0 : _model.gifs.serial;
   }
   const IPCStruct::Snapshot snapshot = _module->getSnapshot(server);
   _failures = snapshot.valid ? 0 : _failures + 1;
@@ -268,6 +348,7 @@ void Session::poll(uint64_t now) {
   if (!_connected) return;
 
   if (chat) pollChat(chat);
+  if (gifs) pollGifs(gifs);
 
   if (now >= _next_servers) {
     auto servers = _module->getServers();
@@ -339,7 +420,10 @@ void Session::pollChat(int64_t channel) {
          ++i) {
       const auto &item = page.items[i];
       lines->push_back(
-          {item.id, item.author, item.flags, item.reply, item.text});
+          {item.id, item.author, item.flags, item.reply, item.text,
+           {item.pictures,
+            item.pictures + std::min<size_t>(item.picture_count,
+                                             std::size(item.pictures))}});
     }
     if (lines->size() >= page.total || page.size == 0) break;
     _module->getChat({0, static_cast<uint32_t>(lines->size())}, page);

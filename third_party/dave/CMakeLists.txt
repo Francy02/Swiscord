@@ -124,3 +124,10 @@ foreach(target dave_tls_syntax dave_bytes dave_hpke dave_mls swiscord_dave)
     target_compile_options(${target} PRIVATE -fexceptions -ffunction-sections -fdata-sections)
     target_compile_definitions(${target} PRIVATE WITH_OPENSSL3 DISABLE_GREASE DISABLE_PQ)
 endforeach()
+# They work only when somebody enters or leaves, and the time goes in OpenSSL:
+# smaller is better. Sound and video pass through swiscord_dave, which stays fast.
+if(SWITCH)
+    foreach(target dave_tls_syntax dave_bytes dave_hpke dave_mls)
+        target_compile_options(${target} PRIVATE -Os)
+    endforeach()
+endif()

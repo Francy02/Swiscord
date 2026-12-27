@@ -39,6 +39,16 @@ struct Picture {
   std::string hash;
 };
 
+// One of those in a message, as large as it is drawn.
+struct Photo {
+  int64_t message = 0;
+  int index = 0;
+  int width = 0, height = 0;
+  // Or something else, with a number of ours:
+  std::string screenshot;  // of the console
+  std::string gif;         // of a search, where its small copy is
+};
+
 class Canvas {
  public:
   virtual ~Canvas() = default;
@@ -53,6 +63,7 @@ class Canvas {
   // False while the picture is not there yet: draw something else.
   virtual bool picture(const Picture &picture, const Rect &rect,
                        float radius) = 0;
+  virtual bool photo(const Photo &photo, float x, float y, float radius) = 0;
   // nullptr = the whole screen.
   virtual void clip(const Rect *rect) = 0;
 };

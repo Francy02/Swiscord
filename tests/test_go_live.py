@@ -109,7 +109,7 @@ class VoiceConnection {
   void sendStreamAudio(const uint8_t *, size_t, uint32_t, uint64_t) {}
   void disconnect();
   void processCloseCode(int code);
-  struct MediaStats { std::atomic<uint32_t> frames{0}, notEncrypted{0}, packets{0}, receiverReports{0}, nacks{0}, keyframeRequests{0}, transportFeedback{0}, otherPackets{0}, encryptUs{0}, sendUs{0}, lost{0}, requested{0}, resent{0}, unreadable{0}; } stats;
+  struct MediaStats { std::atomic<uint32_t> frames{0}, notEncrypted{0}, packets{0}, receiverReports{0}, nacks{0}, keyframeRequests{0}, transportFeedback{0}, otherPackets{0}, encryptUs{0}, sendUs{0}, lost{0}, requested{0}, resent{0}, unreadable{0}, missing{0}; mutable std::atomic<uint32_t> silenceMs{0}; } stats;
   const MediaStats &getMediaStats() const { return stats; }
   bool watching = false;
   void watchMediaFeedback() { watching = true; }
@@ -134,6 +134,7 @@ class BaseDiscordClient {
   bool connect(const std::string &url, VoiceConnection *, int &) { urls.push_back(url); return connects; }
   VoiceContext *startStream(Snowflake<Server>, Snowflake<Channel>, const std::string &, BaseVoiceEventHandler *);
   void stopStream(VoiceContext &);
+  bool requestCall(Snowflake<Channel>);
   void connectToVoiceIfReady(VoiceContext &);
   void removeVoiceConnectionAndContext(VoiceConnection &);
   void dispatch(const std::string &name, const std::string &body);
@@ -312,6 +313,14 @@ int main() {
     Game::rival_refuses = true; const int before = Game::rival_starts; open(c); ready(c); c.tickGoLive(); c.tickGoLive(); assert(clean(c) && Game::rival_starts == before); c.setGoLive(false);
     // It was off: it stays off.
     Game::rival_refuses = false; Game::rival_on = 0; open(c); ready(c); c.setGoLive(false); c.tickGoLive(); assert(!Game::rival_on && Game::rival_starts == before);
+  }
+  { // in a private call there is no server
+    SwiscordClient c; c._current_voice_context.serverID = {}; c.setGoLive(true);
+    assert(c.sent[0].find(R"("type":"call","guild_id":null,"channel_id":"222")") != std::string::npos);
+    c.dispatch("STREAM_CREATE", R"({"stream_key":"call:222:333","rtc_server_id":"9000"})");
+    c.dispatch("STREAM_SERVER_UPDATE", R"({"stream_key":"call:222:333","endpoint":"rtc.example:2096","token":"t"})");
+    ready(c); assert(c._go_live_status.state == State::Live);
+    c.setGoLive(false); assert(clean(c) && last(c, "\"op\":19") && last(c, "call:222:333"));
   }
   puts("Go Live signalling and state machine tests passed");
 }

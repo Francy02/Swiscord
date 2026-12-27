@@ -23,10 +23,17 @@ class Session : public Backend {
 
   void selectServer(int64_t server) override;
   void join(int64_t server, int64_t channel) override;
+  void callChat(int64_t channel) override;
+  void declineCall(int64_t channel) override;
   void leave() override;
   void openChat(int64_t server, int64_t channel) override;
   void olderChat() override;
-  void sendChat(int64_t channel, const std::string &text) override;
+  void sendChat(int64_t channel, const std::string &text,
+                const std::string &screenshot) override;
+  void openAlbum(bool open) override;
+  void olderScreenshots() override;
+  void searchGifs(const std::string &words) override;
+  void closeGifs() override;
   void setVoiceMode(bool muted, bool deafened) override;
   void setLive(bool enabled) override;
   void setUserVolume(int64_t user, float volume) override;
@@ -55,6 +62,7 @@ class Session : public Backend {
   uint32_t _version = 1;
 
   uint32_t _seen = 0;  // by refresh()
+  uint32_t _gif_serial = 0;  // of the last search
 
   // Used by the thread only
   bool _connected = false, _auto_connect = true;
@@ -76,7 +84,9 @@ class Session : public Backend {
   void work();
   void poll(uint64_t now);
   void pollChat(int64_t channel);
+  void pollGifs(uint32_t serial);
   void pollPhone();
+  void readAlbum(IPCClient &module);
 };
 
 }  // namespace Discord

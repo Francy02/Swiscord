@@ -31,6 +31,13 @@ class IPCClient {
   std::vector<IPCStruct::DiscordChannel> getChannels(int64_t serverId);
 
   void joinVoiceChannel(int64_t serverId, int64_t channelId);
+  // A private chat: enters, and makes the others' phones ring.
+  void callPrivateChat(int64_t channelId) {
+    send(Command::CallPrivateChat, channelId);
+  }
+  void declineCall(int64_t channelId) {
+    send(Command::DeclineCall, channelId);
+  }
   void disconnectVoiceChannel() { call(Command::DisconnectVoiceChannel); }
   void setSelfVoiceMode(const IPCStruct::SelfVoiceMode &mode) {
     send(Command::SetSelfVoiceMode, mode);
@@ -58,8 +65,23 @@ class IPCClient {
     send(Command::OpenChat, IPCStruct::ChatTarget{serverId, channelId});
   }
   void loadOlderChat() { call(Command::LoadOlderChat); }
-  void sendChat(int64_t channelId, const std::string &text);
+  void sendChat(int64_t channelId, const std::string &text,
+                const std::string &screenshot = "");
   void getChat(const IPCStruct::ChatQuery &query, IPCStruct::ChatPage &page);
+  std::string getChatPicture(int64_t message, uint32_t index);
+
+  // The panel has the buttons: if it stops without saying false, the module
+  // gives them back to the game.
+  void holdButtons(bool held) { send(Command::HoldButtons, held); }
+
+  // The album of the console, from the last one or from the one after this.
+  // Their small copies are pictures called "album/" and the name.
+  void getScreenshots(const std::string &after,
+                      IPCStruct::ScreenshotPage &page);
+
+  // One search at a time: the answer comes later, with the same serial.
+  void searchGifs(uint32_t serial, bool open, const std::string &words);
+  void getGifs(IPCStruct::GifPage &page);
 
   // Pictures kept by the module until the console is turned off.
   bool loadPicture(const std::string &key, std::string &data);

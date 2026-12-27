@@ -135,6 +135,7 @@ class VoiceEventHandler : public SleepyDiscord::BaseVoiceEventHandler {
         : code == -2 || code == 4016 ? tr("Encryption failed. Try again.")
         : code == 1006 ? tr("The connection to the voice server dropped.")
         : code == 4014 ? tr("Discord disconnected you from voice.")
+        : code == 4022 ? tr("The call has ended.")
         : code >= 4000 && code < 4100
             ? tr("The voice session expired. Join again.")
             : tr("Voice disconnected. Check the network and your permissions."));
@@ -146,7 +147,8 @@ class VoiceEventHandler : public SleepyDiscord::BaseVoiceEventHandler {
   }
 
   void onCryptoState(SleepyDiscord::VoiceConnection &, unsigned int opcode, bool ready) override {
-    Logger::write("Voice crypto: opcode=%u ready=%d\n", opcode, ready);
+    if (opcode) Logger::write("Voice crypto: opcode=%u ready=%d\n", opcode, ready);
+    else Logger::write("Voice: nobody else is in, waiting for them\n");
     if (!ready && _client._voice_status.state == IPCStruct::VoiceConnectionState::Connected)
       _client._voice_started = Utils::current_time_millis();
     _client._voice_status.state = ready ? IPCStruct::VoiceConnectionState::Connected :
@@ -233,14 +235,15 @@ void SwiscordClient::setGoLiveStatus(IPCStruct::GoLiveState state,
 void SwiscordClient::logGoLiveStats() {
   if (!_go_live_connection) return;
   const auto &s = _go_live_connection->getMediaStats();
-  Logger::write("Go Live media: frames=%u unencrypted=%u packets=%u rr=%u nack=%u key=%u twcc=%u other=%u dropped=%u waits=%u encrypt=%ums send=%ums lost=%u requested=%u resent=%u unreadable=%u\n",
+  Logger::write("Go Live media: frames=%u unencrypted=%u packets=%u rr=%u nack=%u key=%u twcc=%u other=%u dropped=%u waits=%u encrypt=%ums send=%ums lost=%u requested=%u resent=%u unreadable=%u missing=%u silence=%ums\n",
                 s.frames.load(), s.notEncrypted.load(), s.packets.load(),
                 s.receiverReports.load(), s.nacks.load(),
                 s.keyframeRequests.load(), s.transportFeedback.load(),
                 s.otherPackets.load(), DiscordUDPClient::dropped.load(),
                 DiscordUDPClient::waits.load(),
                 s.encryptUs.load() / 1000, s.sendUs.load() / 1000,
-                s.lost.load(), s.requested.load(), s.resent.load(), s.unreadable.load());
+                s.lost.load(), s.requested.load(), s.resent.load(), s.unreadable.load(),
+                s.missing.load(), s.silenceMs.exchange(0));
   if (_go_live_game) {
     SwiscordGameVideo::instance().logStats();
     SwiscordStreamAudio::instance().logStats();
@@ -455,9 +458,21 @@ void SwiscordClient::onReady() {
   _direct_until = -1;
   if (_chat) _chat->refresh();
   _voice_members.clear();
+  if (_incoming.channel.id) hushCall();
+  _incoming = {};
+  _late = {};
+  if (_calls && !isBot()) {
+    _calls->clear();
+    _calls->account(authorization());
+  }
   if (_recovery.recovering()) {
     _recovery.gatewayBack(now);
     showReconnecting(previous.channel);
+    // Is there still somebody? See tickRecovery().
+    if (isDirect(previous.channel.serverId)) {
+      lookForCall(previous.channel.id);
+      _call_asked_until = now + 8000;
+    }
   } else if (previous.state == State::Failed) {
     _voice_status = previous;
   }
@@ -489,7 +504,7 @@ void SwiscordClient::onResumed() {
   // If voice died meanwhile, Discord never heard us leave: it would ignore a
   // request for the same channel, and show us there after the user has left.
   if (!_current_voice_connection && _voice_server)
-    leaveVoice(SleepyDiscord::Snowflake<SleepyDiscord::Server>(_voice_server));
+    leaveVoice(serverOf(_voice_server));
   _recovery.gatewayBack(NetworkWatch::clock());
 }
 
@@ -680,15 +695,28 @@ void SwiscordClient::onEditVoiceState(const SleepyDiscord::VoiceState &state) {
     flags |= IPCStruct::MemberFlag::Muted;
   if (state.deaf || state.selfDeaf) flags |= IPCStruct::MemberFlag::Deafened;
   if (state.selfStream) flags |= IPCStruct::MemberFlag::Streaming;
-  const auto *known =
-      _voice_members.get(state.serverID.number(), state.userID.number());
+  // Private calls have no server, and do not say the names.
+  const bool direct = state.serverID.string().empty();
+  const int64_t server =
+      direct ? IPCStruct::direct_messages : state.serverID.number();
+  const int64_t user = state.userID.number(), channel = state.channelID.number();
+  std::string name = member_name(state.serverMember);
+  std::string avatar = state.serverMember.user.avatar;
+  if (direct) {
+    if (!person(user).name[0] && channel) knowPeople();
+    const auto friendly = person(user);
+    name = friendly.name;
+    avatar = friendly.avatar;
+  }
+  const auto *known = _voice_members.get(server, user);
   const int64_t old_channel = known ? known->channel : 0;
   const uint32_t old_flags = known ? known->flags : 0;
-  _voice_members.update(state.serverID.number(), state.channelID.number(),
-                        state.userID.number(), member_name(state.serverMember),
-                        state.serverMember.user.avatar, flags);
-  announce(state.serverID.number(), state.userID.number(), old_channel,
-           old_flags);
+  _voice_members.update(server, channel, user, name, avatar, flags);
+  announce(server, user, old_channel, old_flags);
+  if (direct && channel && _calls && state.userID == getID()) {
+    _calls->quiet(channel, user);  // answered, here or on another device
+    updateIncoming();
+  }
 }
 
 void SwiscordClient::onMemberChunk(
@@ -738,9 +766,16 @@ const std::vector<IPCStruct::DiscordChannel> &
 SwiscordClient::getDirectChannels() {
   const int64_t now = NetworkWatch::clock();
   if (!isConnected() || now < _direct_until) return _direct;
+  _direct_asked = now;
   const auto response = getDirectMessageChannels();
   const bool good = response.statusCode == SleepyDiscord::OK &&
-                    parse_direct_messages(response.text, _direct, 100);
+                    parse_direct_messages(response.text, _direct, 100, &_people);
+  for (const int64_t user :
+       _voice_members.unknown(IPCStruct::direct_messages, now)) {
+    const auto known = person(user);
+    _voice_members.resolve(IPCStruct::direct_messages, user, known.name,
+                           known.avatar);
+  }
   if (!good)
     Logger::write("Unable to load private chats (HTTP %d)\n",
                   response.statusCode);
@@ -750,6 +785,7 @@ SwiscordClient::getDirectChannels() {
 
 void SwiscordClient::fillSnapshot(int64_t serverId,
                                 IPCStruct::Snapshot &snapshot) {
+  _seen_at = NetworkWatch::clock();
   snapshot.valid = true;
   snapshot.connected = isConnected();
   snapshot.connecting = isConnecting();
@@ -767,8 +803,12 @@ void SwiscordClient::fillSnapshot(int64_t serverId,
   snapshot.microphone_gain = _settings->microphoneGain();
   snapshot.microphone_threshold = _settings->microphoneThreshold();
   snapshot.output_volume = _settings->outputVolume();
-  snapshot.notice = _notice;
   if (_notices) _notices->fill(snapshot.badges);
+  snapshot.incoming = _incoming;
+  if (_calls)
+    for (const auto &call : _calls->all())
+      if (snapshot.calls.size < std::size(snapshot.calls.items))
+        snapshot.calls.items[snapshot.calls.size++] = call.first;
 
   std::map<int64_t, uint32_t> ssrcs;
   AudioReceiver *receiver = nullptr;
@@ -805,6 +845,23 @@ void SwiscordClient::fillSnapshot(int64_t serverId,
     }
   }
 
+  // Those whose phone is ringing: they appear before they answer.
+  if (_calls)
+    for (const auto &call : _calls->all()) {
+      if (call.first != channel && !isDirect(serverId)) continue;
+      for (const int64_t user : call.second) {
+        const auto *entry = _voice_members.get(IPCStruct::direct_messages, user);
+        if (user == snapshot.self.id || out.size >= std::size(out.items) ||
+            (entry && entry->channel == call.first))
+          continue;
+        IPCStruct::DiscordMember &item = out.items[out.size++];
+        item.user = person(user);
+        item.channelId = call.first;
+        item.flags = IPCStruct::MemberFlag::Ringing;
+        item.volume = _user_volumes.get(user);
+      }
+    }
+
   if (isConnected() && serverId > 0) {
     const auto users =
         _voice_members.unknown(serverId, NetworkWatch::clock());
@@ -825,8 +882,9 @@ void SwiscordClient::setSelfVoiceMode(const IPCStruct::SelfVoiceMode &mode) {
   if (!isConnected() || (_voice_status.state != State::Connected &&
                          _voice_status.state != State::Connecting))
     return;
+  if (_dial_waiting) return;  // not in yet: it goes with the request
   updateVoiceMode(
-      SleepyDiscord::Snowflake<SleepyDiscord::Server>(_voice_server),
+      serverOf(_voice_server),
       SleepyDiscord::Snowflake<SleepyDiscord::Channel>(_voice_status.channel.id),
       _self_muted, _self_deafened);
 }
@@ -834,7 +892,8 @@ void SwiscordClient::setSelfVoiceMode(const IPCStruct::SelfVoiceMode &mode) {
 void SwiscordClient::joinVoiceChannel(int64_t serverId, int64_t channelId) {
   Logger::write("Joining voice channel %ld %ld\n", serverId, channelId);
 
-  if (!isConnected() || serverId <= 0 || channelId <= 0) {
+  if (!isConnected() || (serverId <= 0 && !isDirect(serverId)) ||
+      channelId <= 0) {
     _voice_status.state = IPCStruct::VoiceConnectionState::Failed;
     setVoiceDetail(tr("Connect to Discord first, then choose a channel."));
     return;
@@ -842,6 +901,10 @@ void SwiscordClient::joinVoiceChannel(int64_t serverId, int64_t channelId) {
   if ((_voice_status.state == IPCStruct::VoiceConnectionState::Connecting ||
        isConnectedVoiceChannel()) && _voice_status.channel.id == channelId) return;
   _recovery.userJoined();
+  if (_calls && isDirect(serverId)) {  // answered: our other phones stop too
+    _calls->quiet(channelId, getID().number());
+    updateIncoming();
+  }
   openVoice(serverId, channelId);
 }
 
@@ -858,13 +921,14 @@ void SwiscordClient::openVoice(int64_t serverId, int64_t channelId) {
       if (item.id == channelId) { _voice_status.channel = item; break; }
     }
   }
+  if (isDirect(serverId)) _voice_status.channel = directChannel(channelId);
   setVoiceDetail(tr("Request sent. Waiting for the voice server..."));
   _voice_started = Utils::current_time_millis();
 
-  SleepyDiscord::Snowflake<SleepyDiscord::Server> server(serverId);
   SleepyDiscord::Snowflake<SleepyDiscord::Channel> channel(channelId);
 
-  SleepyDiscord::VoiceContext &context = createVoiceContext(server, channel);
+  SleepyDiscord::VoiceContext &context =
+      createVoiceContext(serverOf(serverId), channel);
   context.startVoiceHandler<VoiceEventHandler>(*this);
   connectToVoiceChannel(
       context, static_cast<VoiceMode>((_self_muted ? mute : normal) |
@@ -884,6 +948,9 @@ void SwiscordClient::closeVoice() {
   _current_voice_context = LocalVoiceContext();
   _voice_status = {};
   _voice_started = 0;
+  _dialing = 0;
+  _calling_until = -1;
+  _dial_waiting = _call_answered = false;
 }
 
 void SwiscordClient::showReconnecting(const IPCStruct::DiscordChannel &channel) {
@@ -911,8 +978,11 @@ void SwiscordClient::giveUpVoice(const char *reason) {
   setVoiceDetail(reason);
 }
 void SwiscordClient::onEditVoiceServer(SleepyDiscord::VoiceServerUpdate &update) {
-  if (_voice_status.channel.id != 0 &&
-      update.serverID.number() == _voice_status.channel.serverId &&
+  const auto &ours = _voice_status.channel;
+  if (ours.id != 0 &&
+      (update.serverID.string().empty()
+           ? isDirect(ours.serverId) && update.channelID.number() == ours.id
+           : update.serverID.number() == ours.serverId) &&
       _voice_status.state != IPCStruct::VoiceConnectionState::Connecting)
     _voice_server_changed_at = NetworkWatch::clock();
 }
@@ -920,10 +990,13 @@ void SwiscordClient::onEditVoiceServer(SleepyDiscord::VoiceServerUpdate &update)
 void SwiscordClient::tickRecovery() {
   using State = IPCStruct::VoiceConnectionState;
   const int64_t now = NetworkWatch::clock();
+  const bool asking = _calls && isDirect(_voice_status.channel.serverId) &&
+                      now < _call_asked_until &&
+                      !_calls->has(_voice_status.channel.id);
   if (_recovery.expired(now)) {
     giveUpVoice(tr("The break was too long: join again when you want."));
   } else if (_voice_status.state == State::Reconnecting && isConnected() &&
-             _recovery.voiceDue(now)) {
+             !asking && _recovery.voiceDue(now)) {
     const auto channel = _voice_status.channel;
     // Discord closes with the same code when it moves the voice server, but
     // then it also announces the new one.
@@ -932,6 +1005,10 @@ void SwiscordClient::tickRecovery() {
     if (_voice_kicked && (_voice_moved || !server_changed)) {
       giveUpVoice(
           tr("Discord disconnected or moved you: join again if you want."));
+    } else if (_calls && isDirect(channel.serverId) &&
+               !_calls->has(channel.id)) {
+      // Going back in would start another one, with nobody.
+      giveUpVoice(tr("The call has ended."));
     } else {
       Logger::write("Rejoining voice channel\n");
       openVoice(channel.serverId, channel.id);
@@ -990,7 +1067,7 @@ void SwiscordClient::cue(Sound sound, int delay_ms) {
     }
     fclose(file);
     if (SoundBoard::wav(data, samples)) {
-      sound_board().play(std::move(samples), delay_ms);
+      sound_board().play(std::move(samples), delay_ms, sound);
       return;
     }
     Logger::write("Sound %s: file not usable\n", sound_name(sound));
@@ -998,20 +1075,25 @@ void SwiscordClient::cue(Sound sound, int delay_ms) {
   sound_board().play(sound, delay_ms);
 }
 
+bool SwiscordClient::onScreen() const {
+  // Both ask four times per second. In the background the app is suspended.
+  return _seen_at >= 0 && NetworkWatch::clock() - _seen_at < 2000;
+}
+
 void SwiscordClient::notice(Sound sound, const std::string &title,
                             const std::string &text, int duration_ms,
                             int64_t user, const std::string &avatar) {
-  if (!_settings || !_settings->notices() ||
-      !_alert_limiter.allow(NetworkWatch::clock())) {
-    cue(sound);
-    return;
-  }
-  // Our panel takes the place of Ultrahand: it shows them by itself.
-  ++_notice.id;
-  IPCStruct::copy_text(_notice.text, sizeof(_notice.text), title + ": " + text);
-  if (!_notices ||
-      !_notices->push(title, text, duration_ms, user, avatar, sound))
-    cue(sound);
+  // A call is never too much, and has its own sound: see tickCalls().
+  const bool call = sound == Sound::Ring;
+  const bool sent =
+      _settings && _settings->notices() && !onScreen() &&
+      (call || _alert_limiter.allow(NetworkWatch::clock())) && _notices &&
+      _notices->push(title, text, duration_ms, user, avatar, sound);
+  if (!sent && !call) cue(sound);
+}
+
+void SwiscordClient::messageLost(const std::string &reason) {
+  notice(Sound::Mention, "Swiscord", reason, 6000, 0, "");
 }
 
 void SwiscordClient::onUnread(
@@ -1084,6 +1166,19 @@ void SwiscordClient::onMessageEvent(const std::string &message) {
     return;
   // Also for the chat that is open: it is marked as read right after.
   if (_notices) _notices->called(mention.server, mention.channel);
+  if (mention.call && _calls) {
+    // The phone rings by itself, a moment before or after this message.
+    if (_people.count(mention.user) || _people.size() < most_people)
+      _people[mention.user] = IPCStruct::create_discord_user(
+          mention.user, mention.author, mention.avatar);
+    if (_incoming.channel.id != mention.channel)
+      _late = {NetworkWatch::clock() + 3000, mention};
+    return;
+  }
+  showMention(mention);
+}
+
+void SwiscordClient::showMention(const Alerts::Mention &mention) {
   if (_chat && _chat->showing(mention.channel)) return;
   std::string place;
   if (mention.server == IPCStruct::direct_messages) {
@@ -1109,7 +1204,8 @@ void SwiscordClient::tickAlerts() {
   _call_cues.update(_voice_status, _go_live_status,
                     [this](Sound sound) { cue(sound); });
   const int64_t now = NetworkWatch::clock();
-  if (sound_board().playing()) {
+  // Between two rings the audio output stays open.
+  if (sound_board().playing() || (_sound_player && _incoming.channel.id)) {
     _sound_until = now + 300;  // what is already queued must be heard too
     if (!_sound_player && voiceConnections.empty())
       _sound_player = std::make_shared<SwiscordAudioPlayer>();
@@ -1169,6 +1265,7 @@ void SwiscordClient::tick() {
     }
   }
   tickRecovery();
+  tickCalls();
   tickAlerts();
 }
 

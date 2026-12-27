@@ -33,12 +33,13 @@ std::map<int, float> widths[2];
 struct Recorder : Canvas {
   FILE *out = nullptr;
   std::string words;  // everything written in the frame
+  std::map<std::string, float> heights;  // and where
   void fill(const Rect &r, Color c, float radius) override {
     assert(r.w >= 0 && r.h >= 0);
     if (out) fprintf(out, "F %f %f %f %f %d %d %d %d %f\n", r.x, r.y, r.w, r.h, c.r, c.g, c.b, c.a, radius);
   }
   void text(float x, float y, const std::string &t, int size, Color c, Font font) override {
-    words += t + "|";
+    words += t + "|"; heights[t] = y;
     if (out) fprintf(out, "T %f %f %d %d %d %d %d %d %s\n", x, y, size, c.r, c.g, c.b, c.a, int(font), t.c_str());
   }
   float measure(const std::string &t, int size, Font font) override {
@@ -62,6 +63,14 @@ struct Recorder : Canvas {
     if (out) fprintf(out, "P %lld %f %f %f %f %f\n", (long long)p.id, r.x, r.y, r.w, r.h, radius);
     return true;
   }
+  std::string photos;  // asked in the frame
+  bool photo(const Photo &p, float x, float y, float radius) override {
+    photos += std::to_string(p.index) + ":" + std::to_string(p.width) + "x" + std::to_string(p.height) + "|";
+    if (p.message % 4 == 3) return false;  // still on its way
+    assert(p.screenshot.empty() || (p.width <= 320 && p.height <= 180)); assert(p.gif.empty() || (p.message > 0 && p.width >= 1 && p.width <= 236 && p.height >= 1 && p.height <= 300));
+    if (out) fprintf(out, "P %d %f %f %d %d %f\n", (p.index + 3) * 7, x, y, p.width, p.height, radius);
+    return true;
+  }
   void clip(const Rect *r) override {
     if (!out) return;
     if (r) fprintf(out, "C %f %f %f %f\n", r->x, r->y, r->w, r->h);
@@ -76,17 +85,22 @@ struct Fake : Backend {
   void add(const std::string &s) { log += s + ";"; }
   void selectServer(int64_t id) override { add("server " + std::to_string(id)); model.server = id; }
   void join(int64_t, int64_t c) override { add("join " + std::to_string(c)); }
+  void callChat(int64_t c) override { add("call " + std::to_string(c)); }
+  void declineCall(int64_t c) override { add("decline " + std::to_string(c)); model.now.incoming = {}; }
+  void ring(const IPCStruct::DiscordChannel &chat, int64_t who, const char *name) { model.now.incoming.channel = chat; model.now.incoming.caller = IPCStruct::create_discord_user(who, name, "abc"); }
   void leave() override { add("leave"); }
   void openChat(int64_t, int64_t c) override { add("chat " + std::to_string(c)); model.chat = {}; model.chat.channel = c; }
   void olderChat() override { add("older"); model.chat.loading_older = true; }
-  void sendChat(int64_t c, const std::string &t) override { add("send " + std::to_string(c) + " " + t); }
+  void sendChat(int64_t c, const std::string &t, const std::string &s) override { add("send " + std::to_string(c) + " " + t + (s.empty() ? "" : " + " + s)); }
+  void openAlbum(bool on) override { add(on ? "album" : "album closed"); } void olderScreenshots() override { add("more shots"); }
+  void searchGifs(const std::string &w) override { add("gifs " + w); model.gifs = {}; model.gifs.serial = 1; } void closeGifs() override { add("gifs closed"); model.gifs = {}; }
   bool cancelled = false;
   bool write(const std::string &, std::string &t) override { if (!cancelled) t = typed; return !cancelled; }
   std::vector<ChatLine> lines;
-  void line(int64_t minute, int64_t who, const char *name, const std::string &text, uint32_t flags = 0, const char *reply = "") {
+  void line(int64_t minute, int64_t who, const char *name, const std::string &text, uint32_t flags = 0, const char *reply = "", std::vector<IPCStruct::ChatPicture> pictures = {}) {
     // Today, 10:00 UTC and later.
     const int64_t ms = (int64_t(time(nullptr)) / 86400 * 86400 + 36000) * 1000 + minute * 60000;
-    lines.push_back({((ms - 1420070400000ll) << 22) + int64_t(lines.size()), IPCStruct::create_discord_user(who, name, who % 2 ? "abc" : "missing"), flags, reply, text});
+    lines.push_back({((ms - 1420070400000ll) << 22) + int64_t(lines.size()), IPCStruct::create_discord_user(who, name, who % 2 ? "abc" : "missing"), flags, reply, text, pictures});
   }
   void publish() { model.chat.answered = model.chat.loaded = true; model.chat.lines = std::make_shared<std::vector<ChatLine>>(lines); }
   void conversation() {
@@ -100,6 +114,32 @@ struct Fake : Backend {
     line(12, 3ll << 22, "Luca", "@Filiberto vieni anche tu? Ti teniamo il posto", IPCStruct::ChatFlag::Mention);
     line(13, 77, "Filiberto", "Arrivo! Sto trasmettendo dalla Switch", IPCStruct::ChatFlag::Edited);
     line(14, 1ll << 22 | 1, "Marco", "https://example.com/un-indirizzo-molto-lungo-senza-spazi/che-deve-andare-a-capo-da-solo/perche-non-entra-mai-in-una-riga-sola/fine.html");
+    publish();
+  }
+  // From the last one, some every day, the first ones today.
+  void screenshots(int count, bool more = false) {
+    auto all = std::make_shared<std::vector<IPCStruct::Screenshot>>();
+    for (int i = 0; i < count; ++i) {
+      const time_t day = time(nullptr) - i / 6 * 86400; tm t{}; localtime_r(&day, &t); IPCStruct::Screenshot shot{};
+      snprintf(shot.id, sizeof(shot.id), "%d%04d%02d%02d%02d%02d5900-0585E865DFB68B5298F19360A730EDB3", i % 2, (t.tm_year + 1900) % 10000, (t.tm_mon + 1) % 100, t.tm_mday % 100, 21 - i % 6, 58 - i % 6);
+      all->push_back(shot);
+    }
+    model.album.loaded = true; model.album.more = more; model.album.shots = all;
+  }
+  // As large as those of Klipy.
+  void moving(int count) {
+    constexpr int shapes[][2] = {{220, 124}, {220, 220}, {165, 293}, {220, 91}, {220, 165}, {164, 220}, {220, 123}}; auto all = std::make_shared<std::vector<IPCStruct::Gif>>();
+    for (int i = 0; i < count; ++i) { IPCStruct::Gif g{}; snprintf(g.link, sizeof(g.link), "https://klipy.com/gifs/ciao-%d", i); snprintf(g.picture, sizeof(g.picture), "https://static.klipy.com/ii/%d.gif", i); g.width = uint16_t(shapes[i % 7][0]); g.height = uint16_t(shapes[i % 7][1]); all->push_back(g); }
+    model.gifs.loaded = true; model.gifs.found = all;
+  }
+  // Every shape: wide, tall, tiny, several together, a video, a GIF.
+  void gallery() {
+    using Kind = IPCStruct::PictureKind;
+    lines.clear();
+    line(0, 1ll << 22 | 1, "Marco", "Guarda che pista!", 0, "", {{1280, 720, Kind::Still}});
+    line(1, 2ll << 22, "Giulia", "", 0, "", {{600, 1600, Kind::Still}, {900, 900, Kind::Still}, {40, 30, Kind::Still}});
+    line(2, 2ll << 22, "Giulia", "[Video] giro-veloce.mp4", 0, "", {{1920, 1080, Kind::Video}});
+    line(3, 3ll << 22, "Luca", "", IPCStruct::ChatFlag::Edited, "", {{498, 373, Kind::Moving}});
     publish();
   }
   void setVoiceMode(bool m, bool d) override { add("mode " + std::to_string(m) + std::to_string(d)); model.now.mode = {m, d}; }
@@ -125,7 +165,7 @@ double now_s = 1;
 const char *folder = nullptr;
 
 bool step(Input input = {}) {
-  canvas.words.clear();
+  canvas.words.clear(); canvas.photos.clear();
   now_s += 1.0 / 60;
   return view->frame(input, fake.model, now_s);
 }
@@ -351,6 +391,68 @@ int main(int argc, char **argv) {
   shot("11-chat-errore");
   m.chat.error.clear();
   fake.typed = "ok"; press(&Input::x); assert(fake.take() == "send 81 ok;");
+  // Pictures: as large as they fit, only those in sight are asked. No words
+  // where there are none, not even "edited" alone.
+  fake.gallery(); step(); step();
+  assert(shows("[Video] giro-veloce.mp4") && shows("GIF|") && !shows("modificato"));
+  assert(canvas.photos == "0:400x225|0:398x300|" || canvas.photos == "0:400x225|0:400x300|" || canvas.photos.find("0:400x225|") == 0); shot("11-immagini");
+  { const std::string bottom = canvas.photos; std::string all = bottom;
+    for (int i = 0; i < 30 && canvas.photos.find("2:40x30|") == std::string::npos; ++i) { press(&Input::up); all += canvas.photos; }
+    assert(bottom.find("2:40x30|") == std::string::npos && all.find("0:68x180|1:180x180|2:40x30|") != std::string::npos); shot("11-immagini-insieme"); }
+  for (int i = 0; i < 40; ++i) press(&Input::down);
+  // Up and down go from picture to picture, A makes one as large as the screen.
+  const auto photos = [] { step(); return canvas.photos; };
+  now_s += 5; step();
+  assert(!shows("A Ingrandisci") && shows("A Scrivi")); press(&Input::up); assert(shows("A Ingrandisci") && shows("X Scrivi")); shot("11-immagine-scelta");
+  press(&Input::a); assert(shows("Altre immagini") && !shows("Messaggio") && !shows("canale") && !shows("A Ingrandisci")); assert(photos() == "0:498x373|0:400x300|"); assert(view->animating());
+  press(&Input::l); assert(photos() == "0:1144x644|" && shows("A Ingrandisci") && !view->animating()); shot("11-immagine-grande");
+  // Closer, and around it: the stick, the arrows, a finger. Never beyond its edges.
+  press(&Input::a); assert(photos() == "0:1920x1080|" && shows("A Immagine intera")); { Input i; i.rx = 1; i.ry = -1; for (int k = 0; k < 90; ++k) step(i); } step(); shot("11-immagine-da-vicino");
+  press(&Input::a); press(&Input::left); assert(photos() == "2:40x30|" && !shows("A Ingrandisci")); press(&Input::left); assert(photos() == "1:644x644|"); press(&Input::left); assert(photos() == "0:241x644|"); press(&Input::l); assert(photos() == "0:1144x644|" && shows("Marco")); press(&Input::l); assert(photos() == "0:1144x644|");
+  press(&Input::r); assert(photos() == "0:241x644|"); press(&Input::b); assert(shows("A Ingrandisci") && shows("generale") && photos().find("0:68x180|1:180x180|") != std::string::npos);
+  // The one beside, by finger, turning the page, the arrow at the top.
+  press(&Input::right); press(&Input::a); assert(photos() == "1:644x644|"); { Input i; i.touching = true; i.ty = 300; for (int x = 700; x > 500; x -= 20) { i.tx = float(x); step(i); } step(); step(); } assert(photos() == "2:40x30|");
+  tap(640, 20); assert(shows("generale") && fake.take().empty()); press(&Input::b); press(&Input::right);
+  for (int i = 0; i < 40; ++i) press(&Input::down);
+  tap(480, 620); if (!shows("Altre immagini")) tap(480, 500); assert(shows("Altre immagini")); { auto kept = fake.lines; fake.lines.clear(); fake.line(5, 9, "Marco", "Tolte"); fake.publish(); step(); step(); assert(shows("Tolte") && !shows("Altre immagini")); fake.lines = kept; }
+  // Seven in a message: all of them, three by three.
+  fake.lines.clear(); fake.line(0, 9, "Marco", "Le foto", 0, "", std::vector<IPCStruct::ChatPicture>(7, {1200, 1600, IPCStruct::PictureKind::Still})); fake.publish(); step(); assert(photos().find("0:135x180|1:135x180|2:135x180|3:135x180|4:135x180|5:135x180|6:135x180|") == 0); shot("11-sette-immagini");
+  // A screenshot of the console: the button at the left of the box, all of them by day, and a question before it leaves.
+  { const auto kept = fake.model.chat; press(&Input::x); fake.take(); for (int i = 0; i < 9; ++i) press(&Input::down); assert(shows("Invia un'immagine o una GIF|")); press(&Input::left); assert(shows("A Invia una GIF|")); press(&Input::left); assert(shows("A Invia uno screenshot") && !shows("Annulla"));
+    press(&Input::a); assert(fake.take() == "album;"); assert(!shows("Messaggio") && !shows("generale") && view->animating()); press(&Input::y); assert(fake.take().find("mode") == 0); press(&Input::y); fake.take();
+    m.album.loaded = true; step(); assert(shows("nessuno screenshot") && !view->animating()); shot("12-album-vuoto"); m.album.readable = false; step(); assert(shows("Impossibile leggere l'album")); m.album = {}; step();
+    fake.screenshots(48, true); step(); step(); assert(shows("Oggi|") && shows("Ieri|") && shows("21:58|") && shows("A Seleziona") && fake.take().empty()); shot("12-album"); assert(photos().size() / 10 == 12);
+    // The arrows, the pages, the stick: always one that is in sight. The next ones are asked in time, once.
+    press(&Input::a); assert(shows("Inviare in #generale?") && shows("Oggi  21:58") && fake.take().empty()); shot("12-invio"); press(&Input::b); assert(shows("Ieri|") && fake.take().empty());
+    press(&Input::right); press(&Input::down); press(&Input::a); assert(shows("Oggi  16:53")); press(&Input::right); press(&Input::a); assert(!shows("Inviare in") && fake.take().empty());
+    now_s += 1; press(&Input::r); press(&Input::r); assert(!shows("Oggi|") && fake.take().empty()); press(&Input::r); assert(fake.take() == "more shots;"); press(&Input::a); assert(shows("Inviare in") && !shows("Oggi  ")); press(&Input::b); fake.screenshots(96); { Input i; i.ry = 1; for (int k = 0; k < 400; ++k) step(i); }
+    assert(fake.take().empty()); step(); press(&Input::a); assert(shows("Inviare in")); press(&Input::b); { Input i; i.ry = -1; for (int k = 0; k < 400; ++k) step(i); } step(); assert(shows("Oggi|"));
+    // By finger: a drag scrolls, a tap chooses, the arrow goes back. Closed, it is empty again.
+    { Input i; i.touching = true; i.tx = 400; for (int y = 600; y > 200; y -= 20) { i.ty = float(y); step(i); } step(); step(); } assert(!shows("Inviare in") && fake.take().empty()); tap(24, 24); assert(fake.take() == "album closed;" && shows("generale")); m.album = {};
+    press(&Input::a); fake.screenshots(3); step(); step(); tap(400, 160); assert(fake.take() == "album;" && shows("Inviare in")); press(&Input::a);
+    assert(fake.take() == "send 81  + " + std::string((*m.album.shots)[1].id) + ";album closed;"); assert(shows("generale") && !shows("Inviare in") && shows("A Scrivi"));
+    // It did not leave: only said. A call in the meantime comes first, and the album waits.
+    m.chat.failed++; m.chat.error = "Screenshot non inviato"; step(); assert(shows("Screenshot non inviato")); press(&Input::left); press(&Input::left); press(&Input::a); fake.screenshots(3); step(); press(&Input::a); assert(shows("Inviare in"));
+    fake.ring(m.channels.front(), 9ll << 22, "Marco"); step(); assert(shows("Rispondi") && !shows("Inviare in")); now_s += 2; press(&Input::b); assert(shows("Inviare in")); m.now.incoming = {}; step(); press(&Input::b); press(&Input::b); assert(shows("generale")); fake.take(); m.album = {};
+    now_s += 5; m.chat = kept; m.chat.answered = true; step(); step(); }
+  // The GIFs, beside it: first the popular ones, then those of a search. The same words are not asked twice, unless it went wrong.
+  { const auto kept = fake.model.chat; const auto typed = fake.typed; fake.typed = " gatto "; const auto count = [&] { size_t n = 0; for (const char c : photos()) n += c == '|'; return n; };
+    step(); now_s += 5; step(); assert(shows("A Invia uno screenshot|")); press(&Input::right); assert(shows("A Invia una GIF|")); press(&Input::left); assert(shows("A Invia uno screenshot|")); press(&Input::right); assert(shows("A Invia una GIF|")); press(&Input::right); assert(shows("Invia un'immagine o una GIF|")); press(&Input::left); shot("13-gif-pulsante");
+    press(&Input::a); assert(fake.take() == "gifs ;" && shows("Cerca una GIF|") && !shows("generale") && view->animating()); press(&Input::y); assert(fake.take().find("mode") == 0); press(&Input::y); fake.take();
+    fake.moving(0); step(); assert(shows("Nessuna GIF trovata.") && !shows("L/R") && !view->animating()); shot("13-gif-nessuna");
+    fake.moving(48); step(); step(); assert(shows("A Invia") && shows("X Cerca") && shows("L/R") && !view->animating() && count() > 14 && count() < 25); shot("13-gif");
+    press(&Input::x); assert(fake.take() == "gifs gatto;" && shows("gatto|") && view->animating()); m.gifs.loaded = true; step(); press(&Input::x); assert(fake.take().empty()); m.gifs.error = "GIF non caricate"; step(); assert(shows("GIF non caricate")); press(&Input::a); assert(fake.take() == "gifs gatto;");
+    // One goes at once, and closes it.
+    fake.moving(48); step(); step(); press(&Input::a); assert(fake.take() == "send 81 https://klipy.com/gifs/ciao-0;gifs closed;" && shows("generale") && shows("Scrivi un messaggio"));
+    // It did not leave: said, and its address does not end up in the box.
+    m.chat = kept; m.chat.answered = true; step(); m.chat.failed++; m.chat.error = "Non inviato"; step(); step(); assert(shows("Non inviato") && !shows("klipy")); now_s += 5; m.chat.error.clear();
+    // With the arrows, the stick and the pages the one that is chosen is always in sight.
+    const auto open = [&] { press(&Input::left); press(&Input::a); assert(fake.take() == "gifs ;"); fake.moving(48); step(); step(); }; const auto sent = [&] { press(&Input::a); const auto s = fake.take(); int n = -1; assert(sscanf(s.c_str(), "send 81 https://klipy.com/gifs/ciao-%d;", &n) == 1 && s.find(";gifs closed;") != std::string::npos); return n; };
+    open(); for (int i = 0; i < 30; ++i) press(&Input::down); assert(sent() >= 40); open(); press(&Input::right); press(&Input::right); assert(sent() == 2); open(); press(&Input::r); press(&Input::r); assert(sent() > 15);
+    open(); { Input i; i.ry = 1; for (int k = 0; k < 300; ++k) step(i); } step(); assert(sent() >= 30); open(); for (int i = 0; i < 3; ++i) press(&Input::down); for (int i = 0; i < 9; ++i) press(&Input::up); assert(shows("Cerca una GIF|")); press(&Input::a); assert(fake.take() == "gifs gatto;"); press(&Input::b); assert(fake.take() == "gifs closed;" && shows("A Invia una GIF|")); press(&Input::right);
+    // By finger. A call comes before.
+    open(); tap(640, 120); assert(fake.take() == "send 81 https://klipy.com/gifs/ciao-2;gifs closed;"); open(); fake.ring(m.channels.front(), 9ll << 22, "Marco"); step(); assert(shows("Rispondi")); now_s += 2; press(&Input::b); assert(!shows("Rispondi") && fake.take().empty()); m.now.incoming = {}; step(); tap(24, 24); assert(fake.take() == "gifs closed;"); press(&Input::right);
+    fake.typed = typed; m.chat = kept; m.chat.answered = true; step(); step(); }
   // Many messages: the last is in sight, going up asks for the older ones.
   m.chat.at_start = false; fake.lines.clear();
   for (int i = 0; i < 60; ++i) fake.line(i, (i / 4) << 22 | 1, "Persona", "Messaggio numero " + std::to_string(i));
@@ -374,6 +476,8 @@ int main(int argc, char **argv) {
   assert(shows("Un altro")); fake.take();
   { Input i; i.touching = true; i.tx = 700; for (int y = 200; y < 600; y += 20) { i.ty = y; step(i); } step(); step(); }
   assert(!shows("Un altro") && fake.take().empty());
+  // The right stick runs, wherever the focus is; L and R turn a page.
+  { Input i; i.ry = 1; for (int k = 0; k < 120; ++k) step(i); } step(); assert(shows("Un altro")); press(&Input::l); assert(!shows("Un altro") && fake.take().empty()); press(&Input::r); assert(shows("Un altro") && fake.take().empty());
   // B goes back to the list, the chat stays; a voice channel closes it.
   press(&Input::b); press(&Input::down); press(&Input::down); press(&Input::down);
   press(&Input::a); assert(fake.take() == "chat 0;" && !shows("Messaggio numero"));
@@ -383,13 +487,86 @@ int main(int argc, char **argv) {
   step(); step(); assert(shows("Messaggi diretti") && shows("Torneo") && shows("7|")); shot("14-numeri-diretti");
   tap(200, 78); step(); assert(fake.take() == "chat 501;"); fake.conversation(); step(); step();
   assert(shows("@Marco")); shot("12-messaggi-diretti");
-  press(&Input::b); press(&Input::left); press(&Input::r); assert(fake.take().find("server 1000;") != std::string::npos);
+
+  // Private calls. The phone at the top asks first, B changes one's mind.
+  const auto marco = m.channels[0], group = m.channels[1];
+  m.now.voice = {}; m.now.live = {}; m.chat.at_start = true; step(); fake.take();
+  tap(1246, 24); assert(shows("Chiamare Marco?") && shows("altra parte") && fake.take().empty()); shot("15-chiama");
+  press(&Input::b); assert(!shows("Chiamare Marco?") && shows("@Marco") && fake.take().empty());
+  press(&Input::minus); assert(shows("Chiamare Marco?"));
+  press(&Input::right); press(&Input::a); assert(!shows("Chiamare Marco?") && fake.take().empty());
+  press(&Input::minus); press(&Input::a); { const auto done = fake.take(); assert(done == "call 501;chat 0;"); }
+  // Their phone rings: they are there, but not yet.
+  m.now.voice.channel = marco; m.now.voice.state = VoiceConnectionState::Connected; strcpy(m.now.voice.detail, "Sta squillando...");
+  { auto &calls = m.now.calls; calls.items[calls.size++] = 501; }
+  member(77, "Filiberto", 501, 0, "abc"); member(1ll << 22, "Marco", 501, Flag::Ringing, "abc");
+  step(); step(); assert(shows("Sto chiamando...") && shows("Sta squillando...")); shot("16-squilla");
+  m.now.members.items[m.now.members.size - 1].flags = Flag::Speaking;
+  step(); step(); assert(!shows("Sto chiamando...") && !shows("Sta squillando...")); shot("17-chiamata-privata");
+  // Its chat, and back to the people without calling again.
+  tap(200, 78); step(); assert(fake.take() == "chat 501;"); tap(1246, 24); assert(fake.take() == "chat 0;" && shows("Voce connessa"));
+  press(&Input::minus); assert(fake.take() == "leave;");
+  m.now.voice = {}; m.now.members.size = 0; member(1ll << 22, "Marco", 501, 0, "abc"); step(); step();
+  // Marco is still in: straight there, nobody has to ring.
+  tap(200, 78); tap(1246, 24); { const auto done = fake.take(); assert(done == "chat 501;join 501;chat 0;"); }
+  m.now.calls.size = 0; m.now.members.size = 0; step();
+
+  // Somebody calls. What was being pressed does not answer.
+  fake.ring(marco, 1ll << 22, "Marco"); press(&Input::a); press(&Input::b); assert(shows("Chiamata in arrivo...") && fake.take().empty()); shot("18-chiamata-in-arrivo");
+  m.now.incoming = {}; step(); fake.ring(marco, 1ll << 22, "Marco"); press(&Input::minus); assert(shows("Chiamata in arrivo...") && fake.take().empty());
+  now_s += 1; press(&Input::y); press(&Input::r); assert(fake.take().empty() && shows("− Rispondi"));
+  press(&Input::b); assert(!shows("Chiamata in arrivo...") && fake.take().empty());  // not now
+  // − answers, from the card and also after "not now"; then it hangs up. The legend says which.
+  assert(shows("− Rispondi") && !shows("− Riattacca")); press(&Input::minus); { const auto done = fake.take(); assert(done.find("join 501;") != std::string::npos && done.find("decline") == std::string::npos); }
+  m.now.incoming = {}; step(); assert(!shows("− Rispondi")); fake.ring(marco, 1ll << 22, "Marco"); step(); now_s += 1; press(&Input::minus); { const auto done = fake.take(); assert(done.find("join 501;") != std::string::npos && !shows("Chiamata in arrivo...")); }
+  m.now.incoming = {}; m.now.voice.channel = marco; m.now.voice.state = VoiceConnectionState::Connected; step(); step(); assert(shows("− Riattacca")); press(&Input::minus); assert(fake.take().find("leave;") != std::string::npos);
+  // Refused: it says why, and it is not the voice that is disconnected.
+  m.now.voice.state = VoiceConnectionState::Failed; strcpy(m.now.voice.detail, "Discord non ti permette di chiamare questa persona. Siete amici?"); step(); step();
+  assert(shows("Siete amici?") && !shows("Voce scollegata") && !shows("− Riattacca")); shot("20-rifiutata"); m.now.voice = {}; step(); fake.take();
+  m.now.incoming = {}; step(); fake.ring(marco, 1ll << 22, "Marco"); step(); assert(shows("Chiamata in arrivo..."));
+  now_s += 1; press(&Input::right); press(&Input::a); assert(fake.take() == "decline 501;" && !shows("Chiamata in arrivo..."));
+  // From another server, during another call, in a group.
+  m.server = 1000; m.now.voice.channel = channel("Generale", 12); m.now.voice.state = VoiceConnectionState::Connected;
+  fake.ring(group, 2ll << 22, "Giulia"); step(); assert(shows("Giulia") && shows("Uscirai dalla chiamata")); shot("19-chiamata-gruppo");
+  m.now.voice = {}; step(); assert(shows("Ti chiama in Torneo"));
+  now_s += 1; press(&Input::a); { const auto done = fake.take(); assert(done.find("join 502;server -1;") != std::string::npos); }
+  assert(!shows("Ti chiama in")); m.now.incoming = {}; step();
+  // They hang up while the question is there: the card goes away by itself.
+  fake.ring(marco, 1ll << 22, "Marco"); step(); m.now.incoming = {}; step(); assert(!shows("Chiamata in arrivo...") && fake.take().empty());
+  press(&Input::left); press(&Input::r); assert(fake.take().find("server 1000;") != std::string::npos);
 
   // Someone leaves while the popup is open; the list becomes empty.
   m.now.members.size = 0; m.now.voice.state = VoiceConnectionState::Failed;
   strcpy(m.now.voice.detail, "Connessione di rete vocale interrotta."); m.channels.clear(); m.channels_loaded = true;
   step(); step(); assert(shows("Voce scollegata") && shows("Qui non ci sono canali"));
   shot("8-errore");
+  // The right stick on the lists, short and long: it goes one way and stops at the
+  // end, whatever the time between two frames. What is chosen is always in sight.
+  m.now.voice = {}; m.now.live = {}; now_s += 5; step();
+  for (const int servers : {8, 30}) {
+    for (int i = int(m.servers.size()); i < servers; ++i) m.servers.push_back(IPCStruct::create_discord_server("Zona Uno", S + i, "aa"));
+    m.server = S; m.channels.clear(); step();
+    for (int i = 0; i < servers; ++i) m.channels.push_back(channel(("stanza " + std::to_string(i)).c_str(), 300 + i)); step(); step(); fake.take();
+    for (const bool channels : {false, true}) {
+      for (int i = 0; i < 4; ++i) press(&Input::left);
+      for (int i = 0; i < 40; ++i) press(&Input::up);
+      if (channels) press(&Input::right);
+      const auto height = [&] { return canvas.heights[channels ? "stanza 0" : "MKI"]; };
+      const auto push = [&](float where) {
+        float last = height(); int turns = 0;
+        for (int i = 0; i < 240; ++i) { Input in; in.ry = where; now_s += (i * 7 % 5) * 0.008; canvas.heights.clear(); step(in);
+          if (!canvas.heights.count(channels ? "stanza 0" : "MKI")) continue;
+          const float y = height(); if ((y - last) * where > 0.01f) ++turns; last = y; }
+        assert(turns == 0); return last;
+      };
+      step(); const float start = height(); push(-1); assert(height() == start);
+      if (servers == 8) { push(1); push(0.3f); assert(height() == start); continue; }
+      push(0.4f); push(1); press(&Input::a); const auto done = fake.take(); const int chosen = atoi(done.c_str() + done.rfind(' ') + 1) % 100;
+      printf("%s -> %d\n", done.c_str(), chosen); fflush(stdout); assert(chosen >= 10 && chosen < servers);
+      if (!channels) { for (int i = 0; i < 40; ++i) press(&Input::up); press(&Input::down); press(&Input::a); assert(m.server == S); }
+      m.now.voice = {}; now_s += 5; step(); step(); push(-1); assert(height() == start); fake.take();
+    }
+  }
   m.servers.clear(); step(); step();
 
   Input quit; quit.plus = true; assert(!step(quit));

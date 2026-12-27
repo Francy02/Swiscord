@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <common/logger.hpp>
 #include <common/utils.hpp>
 #include <mutex>
@@ -37,11 +38,17 @@ bool connect_within(int fd, const sockaddr *address, socklen_t length,
     pollfd item{};
     item.fd = fd;
     item.events = POLLOUT;
-    if (poll(&item, 1, timeout_ms) != 1) return false;
+    if (poll(&item, 1, timeout_ms) != 1) {
+      errno = ETIMEDOUT;
+      return false;
+    }
     int error = 0;
     socklen_t size = sizeof(error);
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error != 0)
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0) return false;
+    if (error != 0) {
+      errno = error;
       return false;
+    }
   }
   if (fcntl(fd, F_SETFL, flags) == -1) return false;
   timeval limit{};
@@ -109,6 +116,23 @@ SleepyDiscord::Response failure(const std::string &message, int code = 0) {
   return response;
 }
 
+// The first address that answers, or -1 with the reason.
+int open_socket(const addrinfo *list, int &reason) {
+  int tries = 0;
+  for (const addrinfo *item = list; item && tries < 2; item = item->ai_next) {
+    const int fd = socket(item->ai_family, item->ai_socktype, item->ai_protocol);
+    if (fd == -1) {
+      reason = errno;
+      continue;
+    }
+    ++tries;
+    if (connect_within(fd, item->ai_addr, item->ai_addrlen, 4000)) return fd;
+    reason = errno;
+    close(fd);
+  }
+  return -1;
+}
+
 // Opens a new one. nullptr, with the reason, when it cannot.
 std::unique_ptr<MBedTLSWrapper> open_connection(
     const std::string &hostname, const std::string &port,
@@ -127,18 +151,19 @@ std::unique_ptr<MBedTLSWrapper> open_connection(
     *response = failure(std::string("getaddrinfo: ") + gai_strerror(found));
     return nullptr;
   }
-  int fd = -1, tries = 0;
-  for (addrinfo *item = list; item && tries < 2; item = item->ai_next) {
-    fd = socket(item->ai_family, item->ai_socktype, item->ai_protocol);
-    if (fd == -1) continue;
-    ++tries;
-    if (connect_within(fd, item->ai_addr, item->ai_addrlen, 4000)) break;
-    close(fd);
-    fd = -1;
+  int reason = 0, fd = open_socket(list, reason);
+  // All the connections of a program share the memory it gave to the network.
+  // When it is over, those kept for later leave theirs: the console gives it
+  // back a moment after they are closed.
+  for (int i = 0; fd == -1 && reason == ENOBUFS && i < 8; ++i) {
+    idle.clear();
+    usleep(100000);
+    fd = open_socket(list, reason);
   }
   freeaddrinfo(list);
   if (fd == -1) {
-    *response = failure("Could not connect to the host", 431);
+    *response = failure(
+        "Could not connect to the host: " + std::to_string(reason), 431);
     return nullptr;
   }
   connection->setFd(fd);
@@ -149,16 +174,33 @@ std::unique_ptr<MBedTLSWrapper> open_connection(
   return connection;
 }
 
-bool write_all(MBedTLSWrapper &connection, const std::string &data) {
-  for (size_t written = 0; written < data.size();) {
-    const int result = connection.write(
-        reinterpret_cast<const unsigned char *>(data.data()) + written,
-        data.size() - written);
+bool write_all(MBedTLSWrapper &connection, const unsigned char *data,
+               size_t size) {
+  for (size_t written = 0; written < size;) {
+    const int result = connection.write(data + written, size - written);
     if (result == MBEDTLS_ERR_SSL_WANT_READ ||
         result == MBEDTLS_ERR_SSL_WANT_WRITE)
       continue;
     if (result <= 0) return false;
     written += static_cast<size_t>(result);
+  }
+  return true;
+}
+bool write_all(MBedTLSWrapper &connection, const std::string &text) {
+  return write_all(connection,
+                   reinterpret_cast<const unsigned char *>(text.data()),
+                   text.size());
+}
+
+// A piece at a time: a file never is in memory as a whole.
+template <typename Read>
+bool write_file(MBedTLSWrapper &connection, size_t left, const Read &read) {
+  std::vector<unsigned char> piece(std::min<size_t>(left, 16 * 1024));
+  while (left) {
+    const size_t size = read(piece.data(), std::min(left, piece.size()));
+    if (!size || size > left || !write_all(connection, piece.data(), size))
+      return false;
+    left -= size;
   }
   return true;
 }
@@ -199,6 +241,10 @@ std::unique_ptr<MBedTLSWrapper> DiscordSession::request(
 std::unique_ptr<MBedTLSWrapper> DiscordSession::request(
     const SleepyDiscord::RequestMethod method,
     SleepyDiscord::Response *response, bool keep) {
+  // It is read only once: never on a connection that may be closed already.
+  const auto file = std::move(_file);
+  _file = nullptr;
+  if (file) keep = false;
   std::string hostname, path, port = "443";
   const size_t offset = _url.find("://") + 3;
   if (offset < 3 || offset >= _url.size()) {
@@ -235,13 +281,15 @@ std::unique_ptr<MBedTLSWrapper> DiscordSession::request(
   if (_headers)
     for (const auto &pair : *_headers)
       text.append(pair.name).append(": ").append(pair.value).append(NEW_LINE);
-  if (_body)
+  if (file)
+    add("Content-Length", std::to_string(_file_size));
+  else if (_body)
     add("Content-Length", std::to_string(_body->size()));
   else if (method == SleepyDiscord::Post || method == SleepyDiscord::Put ||
            method == SleepyDiscord::Patch)
     add("Content-Length", "0");
   text.append(NEW_LINE);
-  if (_body) text.append(*_body);
+  if (_body && !file) text.append(*_body);
   _body = nullptr;
   _headers = nullptr;
 
@@ -259,20 +307,27 @@ std::unique_ptr<MBedTLSWrapper> DiscordSession::request(
     }
     *response = {};
   }
-  connection = open_connection(hostname, port, response);
-  if (!connection) {
-    Logger::write("%s %s: %s\n", METHOD_NAMES[method], _url.c_str(),
-                  response->text.c_str());
+  if (stopped()) {
+    *response = failure("Not needed any more");
     return nullptr;
   }
-  if (!write_all(*connection, text)) {
+  connection = open_connection(hostname, port, response);
+  if (!connection) {
+    if (!_quiet)
+      Logger::write("%s %s: %s\n", METHOD_NAMES[method], _url.c_str(),
+                    response->text.c_str());
+    return nullptr;
+  }
+  if (!write_all(*connection, text) ||
+      (file && !write_file(*connection, _file_size, file))) {
     *response = failure("Write error", 431);
     return nullptr;
   }
   bool answered = false;
   connection = receive(std::move(connection), host, response, keep, &answered);
-  Logger::write("%s %s: %d\n", METHOD_NAMES[method], _url.c_str(),
-                response->statusCode);
+  if (!_quiet)
+    Logger::write("%s %s: %d\n", METHOD_NAMES[method], _url.c_str(),
+                  response->statusCode);
   return connection;
 }
 
@@ -291,6 +346,7 @@ std::unique_ptr<MBedTLSWrapper> DiscordSession::receive(
     bool last_was_value = false;
     bool message_complete = false;
     bool too_large = false;
+    size_t most = 0;
     SleepyDiscord::Response *response = nullptr;
 
     void flush_header() {
@@ -322,6 +378,7 @@ std::unique_ptr<MBedTLSWrapper> DiscordSession::receive(
     }
   } parser_data;
   parser_data.response = response;
+  parser_data.most = _most;
 
   http_parser parser;
   http_parser_settings parser_settings;
@@ -349,14 +406,19 @@ std::unique_ptr<MBedTLSWrapper> DiscordSession::receive(
     auto *d = reinterpret_cast<ParserData *>(p->data);
     d->flush_header();
     d->response->statusCode = p->status_code;
+    // Known before the first byte: it does not even begin.
+    const bool known = p->content_length != ULLONG_MAX;
+    d->too_large = known && p->content_length > d->most;
+    if (d->too_large) return -1;
+    // All its memory at once: growing takes twice as much, and leaves holes.
+    if (known) d->response->text.reserve(p->content_length);
     return 0;
   };
 
   parser_settings.on_body = [](http_parser *p, const char *at,
                                size_t length) -> int {
     auto *d = reinterpret_cast<ParserData *>(p->data);
-    if (!SwiscordLimits::append(d->response->text, at, length,
-                               SwiscordLimits::http_wire_bytes)) {
+    if (!SwiscordLimits::append(d->response->text, at, length, d->most)) {
       d->too_large = true;
       return -1;
     }
@@ -370,6 +432,10 @@ std::unique_ptr<MBedTLSWrapper> DiscordSession::receive(
   };
 
   while (!parser_data.message_complete) {
+    if (stopped()) {
+      read_len = -1;
+      break;
+    }
     read_len = connection->read(buf, buf_size);
     if (read_len == MBEDTLS_ERR_SSL_WANT_READ ||
         read_len == MBEDTLS_ERR_SSL_WANT_WRITE) {

@@ -28,6 +28,10 @@ class DaveSession {
   bool executeTransition(uint16_t id) noexcept;
   bool processBinary(const uint8_t *message, size_t length) noexcept;
   bool ready() const noexcept;
+  // Nobody else is in: there is no group to agree with, and Discord says nothing
+  // more until somebody comes. Ready all the same, but nothing can be sent.
+  bool enterAlone() noexcept;
+  bool canSend() const noexcept;
   void stop() noexcept;
   bool encrypt(const uint8_t *frame, size_t length, std::vector<uint8_t> &out) noexcept;
   bool encryptVideo(uint32_t videoSsrc, const uint8_t *frame, size_t length,

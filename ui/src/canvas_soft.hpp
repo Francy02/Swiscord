@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <jpeg.hpp>
 #include <map>
 #include <memory>
 #include <pixels.hpp>
@@ -23,9 +24,11 @@ namespace Discord {
 class CanvasSoft : public Canvas {
  public:
   using Loader = std::function<std::shared_ptr<const Pixels>(const Picture &)>;
+  using PhotoLoader =
+      std::function<std::shared_ptr<const Photograph>(const Photo &)>;
 
   // glyph_bytes: the memory for letters already drawn.
-  CanvasSoft(int width, int height, Loader pictures,
+  CanvasSoft(int width, int height, Loader pictures, PhotoLoader photos = {},
              size_t glyph_bytes = 160 * 1024);
   ~CanvasSoft() override;
 
@@ -54,6 +57,7 @@ class CanvasSoft : public Canvas {
   float measure(const std::string &text, int size, Font font) override;
   void icon(Icon icon, const Rect &rect, Color color) override;
   bool picture(const Picture &picture, const Rect &rect, float radius) override;
+  bool photo(const Photo &photo, float x, float y, float radius) override;
   void clip(const Rect *rect) override;
 
  private:
@@ -77,7 +81,7 @@ class CanvasSoft : public Canvas {
   };
   // One call. The data belongs to the caches below, emptied only by begin().
   struct Step {
-    enum class Kind : uint8_t { Fill, Text, Icon, Picture } kind;
+    enum class Kind : uint8_t { Fill, Text, Icon, Picture, Photo } kind;
     Color color;
     Box shape, seen;  // seen: inside the clip
     int radius = 0;
@@ -96,6 +100,7 @@ class CanvasSoft : public Canvas {
   const int _width, _height;
   const size_t _most_glyph_bytes;
   Loader _load;
+  PhotoLoader _load_photo;
   uint32_t *_pixels = nullptr;
   const uint32_t *_column = nullptr, *_row = nullptr;
   int _hidden = 0, _radius = 0;
@@ -106,6 +111,7 @@ class CanvasSoft : public Canvas {
 
   static constexpr int tile = 32;
   std::vector<Step> _steps;
+  std::vector<std::shared_ptr<const Photograph>> _photos;  // of the steps
   std::vector<uint64_t> _tiles, _last;
   std::vector<Shown> _shown;
 
@@ -125,6 +131,7 @@ class CanvasSoft : public Canvas {
   void blend(int x, int y, Color color, int alpha);
   void span(int x0, int x1, int y, Color color);
   void drawFill(const Step &step);
+  void drawPhoto(const Step &step);
   void mask(const uint8_t *data, int x, int y, int w, int h, Color color);
 };
 

@@ -7,6 +7,7 @@
 #include "alerts.hpp"
 #include "chat_feed.hpp"
 #include "gateway_events.hpp"
+#include "private_calls.hpp"
 
 class DiscordScheduleHandler;
 
@@ -66,6 +67,10 @@ class DiscordClient : public SleepyDiscord::BaseDiscordClient {
       onMessageEvent(message);
       return;
     }
+    if (PrivateCalls::is_call(message)) {
+      onCallEvent(message);
+      return;
+    }
     BaseDiscordClient::processMessage(message);
   }
 
@@ -74,6 +79,7 @@ class DiscordClient : public SleepyDiscord::BaseDiscordClient {
  protected:
   // Raw, for every server: it must be quick.
   virtual void onMessageEvent(const std::string & /*message*/) {}
+  virtual void onCallEvent(const std::string & /*message*/) {}
 
   std::string _token;
   ChatService *_chat = nullptr;  // lives longer than the client

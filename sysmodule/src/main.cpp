@@ -1,10 +1,12 @@
 #include <switch.h>
 
+#include <atomic>
 #include <common/careful.hpp>
 #include <common/crash_log.hpp>
 #include <common/language.hpp>
 #include <common/logger.hpp>
 #include <common/loop_thread.hpp>
+#include <common/panel_buttons.hpp>
 #include <exception>
 #include <swiscord/discord_session.hpp>
 #include <swiscord/media_cryptor.hpp>
@@ -13,29 +15,14 @@
 #include <swiscord/phone_sign_in.hpp>
 #include <swiscord/picture_store.hpp>
 
+#include "console_album.hpp"
 #include "ipc_server.hpp"
+#include "module_memory.hpp"
 #include "pictures.hpp"
 #include "ultrahand_line.hpp"
 
 extern "C" {
-// TLS, REST and Gateway parsing share this heap, also during gameplay.
-#define INNER_HEAP_SIZE 0xC00000
-
 u32 __nx_applet_type = AppletType_None;
-size_t nx_inner_heap_size = INNER_HEAP_SIZE;
-char nx_inner_heap[INNER_HEAP_SIZE];
-
-void __libnx_initheap(void) {
-  void *addr = nx_inner_heap;
-  size_t size = nx_inner_heap_size;
-
-  // Newlib
-  extern char *fake_heap_start;
-  extern char *fake_heap_end;
-
-  fake_heap_start = (char *)addr;
-  fake_heap_end = (char *)addr + size;
-}
 
 void userAppInit(void) {
   // Seems like every thread on the switch needs to sleep for a little
@@ -115,8 +102,9 @@ static ChatService::Reply chat_request(const std::string &authorization,
                                        const std::string &path,
                                        const std::string &body) {
   const bool post = !std::strcmp(method, "POST");
-  std::vector<SleepyDiscord::HeaderPair> header = {
-      {"Authorization", authorization}};
+  std::vector<SleepyDiscord::HeaderPair> header;
+  if (!authorization.empty())
+    header.push_back({"Authorization", authorization});
   if (authorization.compare(0, 4, "Bot ") == 0)
     header.push_back({"User-Agent", "DiscordBot (Swiscord, 1.0)"});
   if (post) header.push_back({"Content-Type", "application/json"});
@@ -138,6 +126,71 @@ static ChatService::Reply chat_request(const std::string &authorization,
     Logger::write("Chat %s: HTTP %d\n", method, reply.status);
   reply.text = std::move(response.text);
   return reply;
+}
+
+// A screenshot goes straight from the microSD to the place that Discord said.
+// slowly: the game is being streamed, which needs the network more.
+static ChatService::Reply send_screenshot(const std::string &address,
+                                          AlbumPicture picture, bool slowly) {
+  const size_t size = picture.size();
+  const u64 start = armGetSystemTick();
+  const std::vector<SleepyDiscord::HeaderPair> header = {
+      {"Content-Type", "image/jpeg"}};
+  DiscordSession session;
+  session.setUrl(address);
+  session.setPicture(64 * 1024);  // the answer, and nothing in the log
+  session.setHeader(header);
+  session.setFile(size, [&](unsigned char *out, size_t space) {
+    if (slowly) svcSleepThread(60000000);  // 270 KB a second at most
+    return picture.read(out, space);
+  });
+  Logger::quiet = true;
+  const auto response = session.request(SleepyDiscord::Put);
+  Logger::quiet = false;
+  Logger::write("Screenshot: %zu KB in %llu ms, HTTP %d\n", size / 1024,
+                armTicksToNs(armGetSystemTick() - start) / 1000000,
+                static_cast<int>(response.statusCode));
+  ChatService::Reply reply;
+  reply.status = static_cast<int>(response.statusCode);
+  return reply;
+}
+
+// For the day the panel stops all of a sudden.
+static PanelGuard::Console panel_rescue() {
+  static constexpr u64 loader = 0x420000000007E51A;
+  PanelGuard::Console console;
+  console.give_buttons = [] {
+    Result rc = hidsysInitialize();
+    if (R_SUCCEEDED(rc)) {
+      if (R_SUCCEEDED(rc = pmdmntInitialize())) {
+        panel_takes_buttons(false);
+        pmdmntExit();
+      }
+      hidsysExit();
+    }
+    Logger::write("The panel stopped by itself: buttons back to the game 0x%x\n",
+                  rc);
+  };
+  console.loader_runs = [] {
+    // Two of them would disturb each other: if unsure, it is there.
+    if (R_FAILED(pmdmntInitialize())) return true;
+    u64 process = 0;
+    const bool found = R_SUCCEEDED(pmdmntGetProcessId(&process, loader));
+    pmdmntExit();
+    return found;
+  };
+  console.start_loader = [] {
+    Result rc = pmshellInitialize();
+    if (R_SUCCEEDED(rc)) {
+      const NcmProgramLocation place{loader, NcmStorageId_None, {}};
+      u64 process = 0;
+      rc = pmshellLaunchProgram(0, &place, &process);
+      pmshellExit();
+    }
+    Logger::write("Ultrahand started again: 0x%x\n", rc);
+  };
+  console.milliseconds = [] { return armTicksToNs(armGetSystemTick()) / 1000000; };
+  return console;
 }
 
 // Our icon, small, in a corner of the picture: it tells where the notice comes
@@ -240,6 +293,7 @@ static std::string notice_face(PictureStore &pictures, int64_t user,
 
 int main() {
   Logger::later = true;
+  ModuleMemory::watch_this_stack();
   std::set_terminate([] {
     Logger::quiet = false;
     try {
@@ -264,7 +318,16 @@ int main() {
     Logger::write("Firmware %u.%u.%u\n", HOSVER_MAJOR(hos), HOSVER_MINOR(hos),
                   HOSVER_MICRO(hos));
     // Both end up empty when the console is turned off.
-    ChatService chat(chat_request, [] { return NetworkWatch::clock(); });
+    Album album(ConsoleAlbum::find);
+    std::atomic<bool> streaming{false};
+    ChatService chat(
+        chat_request, [] { return NetworkWatch::clock(); },
+        {[&](const std::string &id) { return album.open(id).size(); },
+         Album::file_name,
+         [&](const std::string &address, const std::string &id) {
+           return send_screenshot(address, album.open(id), streaming);
+         }});
+    GifSearch gifs(chat_request, [] { return NetworkWatch::clock(); });
     PictureStore pictures(1536 * 1024);
     NoticeService notices(
         chat_request, [] { return NetworkWatch::clock(); },
@@ -274,11 +337,17 @@ int main() {
         chat, "/config/ultrahand/notifications/",
         "/config/ultrahand/assets/notifications/",
         [] { return armGetSystemTick(); }, notice_time);
+    PrivateCalls calls(chat_request, [] { return NetworkWatch::clock(); });
     SwiscordClient client;
     client.setChat(&chat);
+    client.setCalls(&calls);
     client.setNotices(&notices);
     client.loadSettings(std::make_unique<SwiscordSettings>());
     std::mutex client_mutex;
+    chat.onLost([&](const std::string &reason) {
+      std::scoped_lock lock(client_mutex);
+      client.messageLost(reason);
+    });
     PhoneSignIn phone(
         open_phone_line, exchange_phone_ticket,
         [&](const std::string &token, std::string &error) {
@@ -291,20 +360,36 @@ int main() {
           return true;
         },
         [] { return armTicksToNs(armGetSystemTick()) / 1000000; });
-    IPCServer ipc_server(client, client_mutex, chat, pictures, phone);
+    IPCServer ipc_server(client, client_mutex, chat, pictures, album, gifs,
+                         phone, panel_rescue());
     // After voice, the stream and the panel.
     LoopThread<ChatService *> chat_thread(
         &chat,
-        [&notices, &phone, written = u64(0)](ChatService *service) mutable {
+        [&notices, &phone, &calls, &gifs, written = u64(0),
+         pictures_seen = uint32_t(0)](ChatService *service) mutable {
           const u64 now = armTicksToNs(armGetSystemTick()) / 1000000000;
           if (now >= written + 10) {
+            if (now / 60 != written / 60) {
+              ModuleMemory::report();
+              const auto &seen = ChatFeed::seen_pictures;
+              if (seen.shown != pictures_seen) {
+                pictures_seen = seen.shown;
+                Logger::write(
+                    "Pictures in messages: %u, as text: %u over the limit, %u "
+                    "hidden, %u without size, %u elsewhere\n",
+                    pictures_seen, seen.too_many.load(), seen.hidden.load(),
+                    seen.no_size.load(), seen.elsewhere.load());
+              }
+            }
             written = now;
             Logger::flush();
           }
           bool busy = false;
           const bool good = careful("Chat step", [&] {
             phone.step();
-            busy = notices.step();  // waiting for a picture at most
+            busy = calls.step();  // somebody is waiting for the other to answer
+            busy = notices.step() || busy;  // waiting for a picture at most
+            busy = gifs.step() || busy;     // somebody is looking at them
             busy = service->step() || busy;
           });
           Logger::quiet = false;
@@ -320,6 +405,7 @@ int main() {
       const bool good = careful("Step", [&] {
         std::scoped_lock lock(client_mutex);
         client.tick();
+        streaming = client.streaming();
       });
       svcSleepThread(good ? 20000000 : 1000000000);
     }

@@ -49,7 +49,10 @@ struct DaveSession {
   bool prepareTransition(uint16_t, uint16_t) { return true; }
   bool executeTransition(uint16_t) { return true; }
   void stop() {}
-  bool ready() const { return true; }
+  bool in = true, alone = false, key = true;
+  bool ready() const { return in; }
+  bool canSend() const { return in && key; }
+  bool enterAlone() { if (in || !alone) return false; key = false; return in = true; }
 };
 }
 
@@ -76,14 +79,20 @@ struct Snowflake {
 };
 
 struct Timer {
-  bool isValid() const { return true; }
-  void stop() {}
+  std::shared_ptr<bool> on;
+  bool isValid() const { return on != nullptr; }
+  void stop() { assert(on); *on = false; }
 };
 
 struct Origin {
   const std::thread::id clientThread = std::this_thread::get_id();
   int connection = 0;
   std::vector<std::string> sent;
+  struct Task { std::function<void()> run; time_t after; std::shared_ptr<bool> on; };
+  std::vector<Task> tasks;
+  Timer schedule(std::function<void()> run, time_t after) {
+    tasks.push_back({std::move(run), after, std::make_shared<bool>(true)}); return {tasks.back().on}; }
+  int pass() { int n = 0; for (auto &t : std::exchange(tasks, {})) if (*t.on) { assert(t.after == 1500); ++n; t.run(); } return n; }
   Snowflake<User> getID() const { return Snowflake<User>("1111222233334444"); }
   time_t getEpochTimeMillisecond() const { return 1700000000000LL; }
   void send(std::string message, int) {
@@ -122,9 +131,14 @@ struct VoiceConnection {
   bool wasPreviouslySpeaking = false;
   time_t lastTimeSentSpeakingState = 0;
   State state = CONNECTED;
-  Timer heart;
+  Timer heart{std::make_shared<bool>(true)}, aloneTimer;
+  bool enteredAlone = false, audioStarted = false;
+  uint64_t keepAlives = 0;
+  size_t silenceCounter = 0;
   unsigned char secretKey[SECRET_KEY_SIZE]{};
-  struct Context {
+  struct VoiceContext {
+    // As in voice_connection.h.
+    static std::string guildField(const std::string& server) { return server.empty() ? "null" : "\"" + server + "\""; }
     std::string serverID = "9999888877776666";
     std::string channelID = "5555666677778888";
     std::string sessionID = "sess_abcdef";
@@ -136,6 +150,9 @@ struct VoiceConnection {
     struct Handler {
       void onSpeaking(VoiceConnection&) {}
       void onHeartbeat(VoiceConnection&) {}
+      std::string told;
+      void onReady(VoiceConnection&) { told += "ready;"; }
+      void onCryptoState(VoiceConnection&, unsigned op, bool ready) { told += std::to_string(op) + (ready ? "+;" : "-;"); }
       void onHeartbeatAck(VoiceConnection&, time_t) {}
       std::vector<std::string> signals;
       void onStreamSignal(VoiceConnection&, unsigned int op, const std::string& d) { signals.push_back(std::to_string(op) + ":" + d); }
@@ -146,7 +163,8 @@ struct VoiceConnection {
     void unsetReceiveHandler() { ++unset; }
     template<class F> void setReceiveHandler(F&&) {}
     bool connect(const std::string&, uint16_t) { return true; }
-    void send(const unsigned char*, size_t) {}
+    std::vector<std::vector<uint8_t>> out;
+    void send(const unsigned char* data, size_t size) { out.emplace_back(data, data + size); }
   } UDP;
   Origin *origin;
   int connection = 0;
@@ -159,8 +177,10 @@ struct VoiceConnection {
   std::string pendingProtocol;
   void failEncryption() { encryptionFailed = true; }
   void heartbeat() {}
-  void notifyCryptoState(unsigned int) {}
-  void enableAudioIfReady() {}
+  void notifyCryptoState(unsigned int);
+  void enableAudioIfReady();
+  void waitForOthers();
+  void enterAlone();
   void initialize();
   std::string leaveMessage() const;
   void processMessage(const std::string&);
@@ -280,7 +300,7 @@ int main() {
   assert(streamOrigin.sent.back().find("\"width\":1280,\"height\":720}") != std::string::npos);
 
   // Diagnostics must never expose the transport key or the server address.
-  VoiceConnection::Context::Handler handler;
+  VoiceConnection::VoiceContext::Handler handler;
   stream.context.eventHandler = &handler;
   stream.processMessage(R"({"op":15,"d":{"any":100}})");
   stream.processMessage(R"({"op":4,"d":{"video_codec":"H264","mode":"x","secret_key":[1,2,3]}})");
@@ -289,13 +309,41 @@ int main() {
   assert(handler.signals[1] == "4:H264");
   stream.context.eventHandler = nullptr;
 
+  // An empty channel: a moment to hear who is there, then in, once.
+  for (bool company : {false, true}) {
+    Origin o; VoiceConnection v; VoiceConnection::VoiceContext::Handler told; v.origin = &o; v.context.eventHandler = &told;
+    v.state = VoiceConnection::ABLE; v.dave->in = false; v.dave->alone = !company; v.silenceCounter = 10;
+    v.waitForOthers(); v.waitForOthers(); assert(o.tasks.size() == 2 && told.told.empty());
+    assert(o.pass() == 1);  // the second one replaced the first
+    if (company) {
+      assert(told.told.empty() && !v.dave->ready() && !o.pass());
+      v.dave->alone = true;  // they go away before the group is made
+      v.processMessage(R"({"op":13,"d":{"user_id":"2222333344445555"}})"); assert(o.pass() == 1);
+    }
+    assert(told.told == "0+;ready;" && v.audioStarted && v.silenceCounter == 10);
+    v.waitForOthers(); assert(o.tasks.empty());  // in already
+    // Still there after a long wait: something small goes out with each heartbeat, only while alone.
+    v.UDP.out.clear(); v.send_heartbeat(true); v.send_heartbeat(true); v.send_heartbeat(false);
+    assert(v.UDP.out.size() == 2 && v.UDP.out[0] == std::vector<uint8_t>({1, 0, 0, 0, 0, 0, 0, 0}) && v.UDP.out[1][0] == 2);
+    v.dave->key = true; v.enableAudioIfReady();  // somebody came: the first silence can go now, only once
+    assert(v.silenceCounter == 0 && told.told == "0+;ready;"); v.silenceCounter = 10; v.enableAudioIfReady(); assert(v.silenceCounter == 10);
+    v.send_heartbeat(true); assert(v.UDP.out.size() == 2);
+  }
+  { // a stream waits for its first viewer; a failed session stays out
+    Origin o; VoiceConnection v; v.origin = &o; v.state = VoiceConnection::ABLE; v.dave->in = false; v.dave->alone = true;
+    v.context.goLive = true; v.waitForOthers(); assert(o.tasks.empty()); v.dave->in = true; v.dave->key = false; v.send_heartbeat(true); assert(v.UDP.out.empty());
+    v.context.goLive = v.dave->in = false; v.waitForOthers(); v.failEncryption(); assert(o.pass() == 1 && !v.dave->ready() && !v.audioStarted);
+  }
+
   // 8. Leaving: a stream only ends itself. origin.send() rejects invalid JSON,
   // which makes Discord close the whole Gateway session (4002).
   stream.origin->send(stream.leaveMessage(), 0);
   assert(streamOrigin.sent.back() == R"({"op":19,"d":{"stream_key":"guild:1:2:3"}})");
   origin.send(voice.leaveMessage(), 0);
   assert(origin.sent.back().find("\"op\":4") != std::string::npos);
-  assert(origin.sent.back().find("\"channel_id\":null") != std::string::npos);
+  assert(origin.sent.back().find("\"guild_id\":\"9999888877776666\",\"channel_id\":null") != std::string::npos);
+  voice.context.serverID.clear();  // a private call
+  assert(voice.leaveMessage().find("\"guild_id\":null,\"channel_id\":null") != std::string::npos);
   puts("Voice UDP discovery/thread-dispatch and JSON payload regression tests passed");
 }
 '''
@@ -314,6 +362,10 @@ with tempfile.TemporaryDirectory(prefix="swiscord-voice-transport-") as temp:
         + method("void VoiceConnection::setVideoEnabled")
         + method("void VoiceConnection::ipDiscovery")
         + method("void VoiceConnection::flushPendingUDP")
+        + method("void VoiceConnection::notifyCryptoState")
+        + method("void VoiceConnection::enableAudioIfReady")
+        + method("void VoiceConnection::waitForOthers")
+        + method("void VoiceConnection::enterAlone")
         + checks
     )
     binary = temp / "transport"

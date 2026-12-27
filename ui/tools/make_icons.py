@@ -6,7 +6,7 @@ Run again after changing a shape: python3 ui/tools/make_icons.py
 import math
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 SIZE, SS = 72, 8
 U = SIZE * SS / 24
@@ -82,6 +82,13 @@ def hangup():
     return pen
 
 
+def phone():
+    """The same handset, ready to be picked up."""
+    pen = hangup()
+    pen.image = pen.image.rotate(135, Image.BICUBIC)
+    return pen
+
+
 def screen():
     pen = Pen().box(2, 3.4, 22, 17.6, 2.4).box(7.4, 19, 16.6, 21, 1)
     return pen.poly([(12, 5.8), (16.4, 10.4), (13.3, 10.4), (13.3, 15), (10.7, 15), (10.7, 10.4), (7.6, 10.4)], 0)
@@ -102,6 +109,13 @@ def logo():
     return pen
 
 
+def gif():
+    pen = Pen().box(1.4, 4.6, 22.6, 19.4, 3.4)
+    font = ImageFont.truetype(str(Path(__file__).resolve().parents[1] / "assets/Inter-700.ttf"), round(10.4 * U))
+    pen.draw.text((12 * U, 12 * U), "GIF", fill=0, font=font, anchor="mm")
+    return pen
+
+
 ICONS = {
     "Mic": mic, "MicOff": lambda: slash(mic()),
     "Headset": headset, "HeadsetOff": lambda: slash(headset()),
@@ -119,6 +133,12 @@ ICONS = {
         .line([(11, 9), (17, 15)], 2, 0).line([(17, 9), (11, 15)], 2, 0),
     "Shift": lambda: Pen().poly([(12, 3), (21, 12.4), (16, 12.4), (16, 20), (8, 20), (8, 12.4), (3, 12.4)]),
     "Back": lambda: Pen().line([(11, 5), (4, 12), (11, 19)], 2.6).line([(4, 12), (20.5, 12)], 2.6),
+    "Phone": phone,
+    "Picture": lambda: Pen().box(2.4, 4, 21.6, 20, 2.6).box(4.4, 6, 19.6, 18, 1, 0).dot(8.4, 9.6, 1.9)
+        .poly([(4.4, 18), (10.4, 12), (13, 14.6), (15.6, 11.4), (19.6, 16), (19.6, 18)]),
+    "Play": lambda: Pen().poly([(7, 4), (20, 12), (7, 20)]),
+    "Gif": gif,
+    "Search": lambda: Pen().dot(10, 10, 7.4).dot(10, 10, 4.9, 0).line([(15, 15), (20.6, 20.6)], 2.8),
 }
 
 if __name__ == "__main__":
@@ -129,5 +149,5 @@ if __name__ == "__main__":
     for name, make in ICONS.items():
         data = make().image.resize((SIZE, SIZE), Image.BOX).tobytes()
         out.append("{" + ",".join(map(str, data)) + f"}},  // {name}\n")
-    (root / "src/icons.inc").write_text("".join(out) + "};\n")
-    (root / "src/icon_names.inc").write_text("".join(f"{name},\n" for name in ICONS))
+    (root / "src/icons.inc").write_text("".join(out) + "};\n", newline="\n")
+    (root / "src/icon_names.inc").write_text("".join(f"{name},\n" for name in ICONS), newline="\n")

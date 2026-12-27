@@ -31,6 +31,8 @@ voice = block(swiscord, "void SwiscordClient::joinVoiceChannel",
 # Notices have a test of their own, here we only listen to the call.
 alerts = block(voice, "// ---- notices and sounds", "void SwiscordClient::tick() {")
 voice = voice.replace(alerts, "") + "void SwiscordClient::tickStart() {}\n"
+calls = (ROOT / "core/src/swiscord_calls.cpp").read_text(encoding="utf-8")
+calls = calls[calls.index("SleepyDiscord::Snowflake"):]
 
 
 def swap(text, old, new):
@@ -40,7 +42,7 @@ def swap(text, old, new):
 
 fakes = swap(fakes, "struct Server {}; struct Channel {}; struct User {};",
              "struct Server {}; struct Channel {}; struct User {};\n"
-             "struct VoiceServerUpdate { Snowflake<Server> serverID; };\n"
+             "struct VoiceServerUpdate { Snowflake<Server> serverID; Snowflake<Channel> channelID; };\n"
              "struct VoiceState { Snowflake<User> userID; Snowflake<Channel> channelID; };\n"
              "struct BaseAudioOutput { virtual ~BaseAudioOutput() = default; };\n"
              "enum { OK = 200 };")
@@ -55,6 +57,8 @@ middle = swap(middle, "  void disconnect();\n",
 middle = swap(middle, "  bool isBot() const", '''  bool up = true, member = false, answer = false, quiting = false; int restored = 0;
   bool isQuiting() const { return quiting; }
   Snowflake<User> getID() const { return userID; }
+  struct Me { std::string username = "me", globalName, avatar; } me;
+  const Me &getSelf() const { return me; }
   void networkRestored() { ++restored; }
   void disconnectAllVoiceChannels();
   void leaveVoice(Snowflake<Server>);
@@ -77,6 +81,7 @@ nx = r'''
 #include <swiscord/voice_directory.hpp>
 #include <swiscord/chat_feed.hpp>
 #include <swiscord/alerts.hpp>
+#include <swiscord/private_calls.hpp>
 class AudioReceiver : public SleepyDiscord::BaseAudioOutput {
  public: explicit AudioReceiver(SwiscordClient &) {} };
 class AudioSender {};
@@ -105,6 +110,28 @@ class SwiscordClient : public DiscordClient {
   std::shared_ptr<int> _sound_player;
   Alerts::CallCues _call_cues; std::string heard;
   void cue(Sound s) { heard += std::string(sound_name(s)) + ";"; }
+  PrivateCalls *_calls = nullptr; People _people; std::vector<IPCStruct::DiscordChannel> _direct;
+  int64_t _direct_asked = -1, _dialing = 0, _call_asked_until = -1, _ring_until = -1, _ring_next = -1, _calling_next = -1, _tell_next = -1, _calling_until = -1;
+  static constexpr int ring_every = 2400;
+  bool _dial_waiting = false, _call_answered = false;
+  IPCStruct::IncomingCall _incoming{};
+  struct LateNotice { int64_t at = -1; Alerts::Mention mention; } _late;
+  static SleepyDiscord::Snowflake<SleepyDiscord::Server> serverOf(int64_t);
+  static bool isDirect(int64_t id) { return id == IPCStruct::direct_messages; }
+  void onCallEvent(const std::string &); void endCall(int64_t); void updateIncoming(); void knowPeople();
+  bool open = false; bool onScreen() const { return open; }
+  int64_t ownVoice() const; void tellCall(); void hushCall();
+  struct Notices { int over = 0; void callOver() { ++over; } } notices, *_notices = &notices;
+  IPCStruct::DiscordUser person(int64_t) const; IPCStruct::DiscordChannel directChannel(int64_t) const;
+  void tickCalls(); void callPrivateChat(int64_t); void declineCall(int64_t); void lookForCall(int64_t);
+  int lists = 0; std::vector<IPCStruct::DiscordChannel> friends; std::string told;
+  std::vector<IPCStruct::DiscordChannel> &getDirectChannels() {
+    _direct_asked = Utils::now; ++lists; _direct = friends;
+    for (const auto &f : friends) if (f.userId) _people[f.userId] = IPCStruct::create_discord_user(f.userId, f.name, "");
+    return _direct; }
+  void notice(Sound s, const std::string &title, const std::string &text, int, int64_t, const std::string &) { told += title + ": " + text + ";"; if (s != Sound::Ring) cue(s); }
+  void showMention(const Alerts::Mention &m) { told += m.author + " missed;"; }
+  std::string authorization() const { return "key"; }
   void tickAlerts() { _call_cues.update(_voice_status, _go_live_status, [this](Sound s) { cue(s); }); }
   bool _self_muted = false, _self_deafened = false;
   NetworkWatch _network; VoiceRecovery _recovery;
@@ -302,7 +329,7 @@ with tempfile.TemporaryDirectory(prefix="swiscord-recovery-") as temp:
     temp = Path(temp)
     cpp = temp / "recovery.cpp"
     cpp.write_text("#include <map>\n#include <queue>\n" + fakes + context + middle + protocol +
-                   close_all + "}\nclass SwiscordClient;\n" + nx + events + moved + voice + checks,
+                   close_all + "}\nclass SwiscordClient;\n" + nx + events + moved + calls + voice + checks,
                    encoding="utf-8")
     binary = temp / "recovery"
     subprocess.run([

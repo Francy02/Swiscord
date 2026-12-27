@@ -13,7 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STUBS = {
-    "switch.h": "#pragma once\n",
+    # The memory of the network can be over for a few attempts.
+    "switch.h": "#pragma once\n#include <sys/socket.h>\n#include <cerrno>\n#include <functional>\ninline std::function<bool()> crowded;\n"
+                "inline int maybe_connect(int f, const sockaddr *a, socklen_t n) { if (crowded && crowded()) { errno = ENOBUFS; return -1; } return ::connect(f, a, n); }\n"
+                "#define connect(f, a, n) maybe_connect(f, a, n)\n",
     "common/logger.hpp": "#pragma once\n#include <string>\n#include <cstdio>\n#include <cstdarg>\nnamespace Logger { extern std::string text; inline void write(const char *f, ...) "
                          "{ char b[600]; va_list a; va_start(a, f); vsnprintf(b, 600, f, a); va_end(a); text += b; } }\n",
     "common/utils.hpp": "#pragma once\n#include <ctime>\nnamespace Utils { extern time_t now; inline time_t current_time_millis() { return now; } }\n",
@@ -45,6 +48,7 @@ CHECKS = r'''
 #undef NDEBUG
 #include <cassert>
 #include <csignal>
+#include <switch.h>
 #include <chrono>
 #include <thread>
 #include <common/logger.hpp>
@@ -81,12 +85,35 @@ int main(int, char **argv) {
   // Half an answer is no answer, and it is not asked again.
   DiscordSession::closeIdle(); ask(Get, "/ok"); r = ask(Get, "/half"); assert(r.statusCode >= 400 && opened() == 1 && count("/half") == 1);
   r = ask(Get, "/huge"); assert(r.statusCode >= 400); r = ask(Get, "/bomb"); assert(r.statusCode >= 400); assert(ask(Get, "/ok").statusCode == 200);
+  // Pictures: a small limit, refused before it arrives, and never in the log.
+  { DiscordSession::closeIdle(); Logger::text.clear(); DiscordSession s; const auto get = [&](const char *path, size_t most) { s.setUrl(base + path); s.setPicture(most); return s.request(Get); };
+    assert(get("/ok", 7).text == "{\"a\":1}"); assert(get("/ok", 6).statusCode >= 400 && get("/huge", 160 * 1024).statusCode >= 400 && get("/chunk", 6).statusCode >= 400); assert(get("/ok", 7).statusCode == 200);
+    assert(Logger::text.find("/ok") == std::string::npos && Logger::text.find("/huge") == std::string::npos); }
+  // Nobody waits for it any more: it does not go on to the end, nor asks again on another connection.
+  { ask(Get, "/ok"); opened(); std::atomic<bool> stop{false}; std::thread later([&] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); stop = true; });
+    const auto start = std::chrono::steady_clock::now(); DiscordSession s; s.setUrl(base + "/slow"); s.setPicture(1000); s.setStop(&stop); assert(s.request(Get).statusCode >= 400); later.join();
+    assert(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(700)); s.setUrl(base + "/slow"); assert(s.request(Get).statusCode >= 400 && opened() == 0); assert(count("/slow") == 1); }
+  // Only the beginning of a GIF.
+  { const std::vector<HeaderPair> h{{"Range", "bytes=0-63"}, {"Accept-Encoding", "identity"}}; DiscordSession s; s.setUrl(base + "/part"); s.setPicture(64); s.setHeader(h); const auto r = s.request(Get); assert(r.statusCode == 206 && r.text == "Range: bytes=0-63|Accept-Encoding: identity"); }
+  // A file leaves a piece at a time, on a connection of its own, and its address is a secret too.
+  { ask(Get, "/ok"); opened(); Logger::text.clear(); std::string file; for (int i = 0; i < 300000; ++i) { file += static_cast<char>(i * 7 + i / 251); }
+    size_t at = 0, most = 0, pieces = 0, there = file.size(); std::vector<HeaderPair> h{{"Content-Type", "image/jpeg"}};
+    const auto put = [&](const char *path, size_t limit) { DiscordSession s; s.setUrl(base + path); s.setPicture(limit); s.setHeader(h); at = most = pieces = 0;
+      s.setFile(file.size(), [&](unsigned char *out, size_t size) { most = std::max(most, size); ++pieces; size = std::min(std::min(size, there - at), size_t(10000)); memcpy(out, file.data() + at, size); at += size; return size; }); return s.request(Put); };
+    auto r = put("/echo", 400000); assert(r.statusCode == 200 && r.text == file && most == 16384 && pieces == 30 && at == file.size()); assert(opened() == 1 && MBedTLSWrapper::alive == 1);
+    r = put("/refuse", 1000); assert(r.statusCode == 403 && opened() == 1); r = put("/hang-up", 1000); assert(r.statusCode >= 400 && opened() == 1);
+    there = 120000; assert(put("/echo", 1000).statusCode >= 400 && at == there); assert(ask(Get, "/ok").statusCode == 200); assert(Logger::text.find("/echo") == std::string::npos && Logger::text.find("/refuse") == std::string::npos); }
   // At most two wait, and the network going away closes them.
   ask(Get, "/ok"); ask(Get, "/ok", "", true); { std::vector<std::thread> t; for (int i = 0; i < 6; ++i) t.emplace_back([] { for (int j = 0; j < 40; ++j) assert(ask(Get, "/ok").text == "{\"a\":1}"); }); for (auto &x : t) x.join(); }
   assert(MBedTLSWrapper::alive <= 2); DiscordSession::closeIdle(); assert(MBedTLSWrapper::alive == 0);
   // A websocket keeps its connection for itself, with what came early.
   { DiscordSession s; s.setUrl(base + "/socket"); std::vector<HeaderPair> h{{"Connection", "Upgrade"}, {"Upgrade", "websocket"}}; s.setHeader(h); Response a; const auto c = s.request(Get, &a); assert(c && a.statusCode == 101 && c->left() == "hello"); }
   assert(MBedTLSWrapper::alive == 0); assert(ask(Get, "/ok").statusCode == 200);
+  // No memory left for one more: those that wait make room, and it tries again for a while.
+  { DiscordSession::closeIdle(); ask(Get, "/ok", "", true); assert(MBedTLSWrapper::alive == 1); int times = 0; crowded = [&] { ++times; return MBedTLSWrapper::alive > 1; };
+    assert(ask(Get, "/ok").statusCode == 200 && times == 2 && MBedTLSWrapper::alive == 1);
+    DiscordSession::closeIdle(); times = 0; crowded = [&] { return ++times < 4; }; assert(ask(Get, "/ok").statusCode == 200 && times == 4);
+    DiscordSession::closeIdle(); times = 0; crowded = [&] { return ++times > 0; }; r = ask(Get, "/ok"); assert(r.statusCode >= 400 && times == 9 && r.text.find(std::to_string(ENOBUFS)) != std::string::npos); crowded = nullptr; }
   base = "https://127.0.0.1:1"; DiscordSession::closeIdle(); assert(ask(Get, "/ok").statusCode >= 400); base = "nothing"; assert(ask(Get, "").statusCode >= 400);
   puts("HTTP: kept connections, retries and limits tests passed");
 }
@@ -107,8 +134,13 @@ def serve(client):
             head, data = data.split(b"\r\n\r\n", 1)
             path = head.split(b" ")[1].decode()
             length = next((int(h.split(b":")[1]) for h in head.split(b"\r\n") if h.lower().startswith(b"content-length")), 0)
+            if path == "/hang-up":
+                return
             while len(data) < length:
-                data += client.recv(4096)
+                more = client.recv(65536)
+                if not more:
+                    return
+                data += more
             body, data = data[:length], data[length:]
             with lock:
                 counts[path] = counts.get(path, 0) + 1
@@ -127,6 +159,16 @@ def serve(client):
                 client.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
             elif path == "/echo":
                 answer(body, b"X-RateLimit-Remaining: 4\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\n")
+            elif path == "/part":  # says what was asked
+                asked = b"|".join(h for h in head.split(b"\r\n") if h.lower().startswith((b"range", b"accept-encoding")))
+                answer(asked, b"Content-Range: bytes 0-63/90000\r\n", b"206 Partial Content")
+            elif path == "/slow":
+                client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                for _ in range(100):
+                    client.sendall(b"x")
+                    time.sleep(0.03)
+            elif path == "/refuse":
+                answer(b"<Error/>", status=b"403 Forbidden")
             elif path == "/close":
                 return answer(extra=b"Connection: close\r\n")
             elif path == "/leave":

@@ -6,7 +6,7 @@
 #include <common/careful.hpp>
 #include <cstring>
 
-extern "C" size_t nx_inner_heap_size;
+#include "module_memory.hpp"
 
 namespace {
 template <typename T>
@@ -51,19 +51,29 @@ void fill_result(IPCStruct::LoginResult &out, bool success, bool has2fa,
 }  // namespace
 
 IPCServer::IPCServer(SwiscordClient &client, std::mutex &client_mutex,
-                     ChatService &chat, PictureStore &pictures,
-                     PhoneSignIn &phone)
+                     ChatService &chat, PictureStore &pictures, Album &album,
+                     GifSearch &gifs, PhoneSignIn &phone,
+                     PanelGuard::Console console)
     : _client(client),
       _client_mutex(client_mutex),
       _chat(chat),
       _pictures(pictures),
+      _album(album),
+      _gifs(gifs),
       _phone(phone),
-      _port([this](const IpcPort::Call &call) {
-        bool good = false;
-        careful("Command", [&] { good = answer(call); });
-        return good;
-      }),
-      _thread(this, [](IPCServer *self) { self->_port.step(1000000000); },
+      _guard(std::move(console)),
+      _port(
+          [this](const IpcPort::Call &call) {
+            bool good = false;
+            careful("Command", [&] { good = answer(call); });
+            return good;
+          },
+          [this](Handle session) { _guard.gone(session); }),
+      _thread(this,
+              [](IPCServer *self) {
+                self->_port.step(1000000000);
+                self->_guard.step();
+              },
               0x20000) {
   const Result rc = _port.open(SERVICE_NAME);
   if (R_FAILED(rc))
@@ -83,8 +93,19 @@ void IPCServer::openChat(const IPCStruct::ChatTarget &target) {
     std::scoped_lock lock(_client_mutex);
     authorization = _client.authorization();
     self = _client.getID().number();
+    if (target.serverId == IPCStruct::direct_messages)
+      _client.lookForCall(target.channelId);
   }
   _chat.open(authorization, self, target.channelId);
+}
+
+void IPCServer::searchGifs(const IPCStruct::GifQuery &query) {
+  std::string authorization;
+  if (query.open) {
+    std::scoped_lock lock(_client_mutex);
+    authorization = _client.authorization();
+  }
+  _gifs.ask(authorization, query);
 }
 
 void IPCServer::savePicture(const IPCStruct::PictureSave &picture) {
@@ -93,9 +114,19 @@ void IPCServer::savePicture(const IPCStruct::PictureSave &picture) {
   const size_t used = static_cast<size_t>(mallinfo().uordblks);
   const size_t reserve =
       _pictures.bytes() < 256 * 1024 ? 1536 * 1024 : 3584 * 1024;
-  if (used + reserve > nx_inner_heap_size) return;
+  if (used + reserve > ModuleMemory::limit()) return;
   _pictures.save(string_of(picture.key.value), picture.data.bytes,
                  picture.data.size);
+}
+
+void IPCServer::loadPicture(const std::string &key,
+                            IPCStruct::PictureData &data) {
+  constexpr char album[] = "album/";
+  constexpr size_t length = sizeof(album) - 1;
+  data.size = static_cast<uint32_t>(
+      key.compare(0, length, album)
+          ? _pictures.load(key, data.bytes, sizeof(data.bytes))
+          : _album.small(key.substr(length), data.bytes, sizeof(data.bytes)));
 }
 
 bool IPCServer::answerAtOnce(const IpcPort::Call &call, bool &known) {
@@ -112,26 +143,55 @@ bool IPCServer::answerAtOnce(const IpcPort::Call &call, bool &known) {
       if (query && page) _chat.fill(*query, *page);
       return query && page;
     }
+    case Command::GetChatPicture: {
+      const auto *query = input<IPCStruct::ChatPictureQuery>(call);
+      auto *link = output<IPCStruct::ChatPictureLink>(call);
+      if (query && link)
+        IPCStruct::copy_text(link->url, sizeof(link->url),
+                             _chat.picture(query->messageId, query->index));
+      return query && link;
+    }
     case Command::LoadOlderChat:
       _chat.older();
       return true;
     case Command::SendChat: {
       const auto *message = input<IPCStruct::ChatSend>(call);
-      if (message) _chat.send(message->channelId, string_of(message->text));
+      if (message)
+        _chat.send(message->channelId, string_of(message->text),
+                   string_of(message->screenshot));
       return message;
     }
     case Command::LoadPicture: {
       const auto *key = input<IPCStruct::PictureKey>(call);
       auto *data = output<IPCStruct::PictureData>(call);
-      if (key && data)
-        data->size = static_cast<uint32_t>(_pictures.load(
-            string_of(key->value), data->bytes, sizeof(data->bytes)));
+      if (key && data) loadPicture(string_of(key->value), *data);
       return key && data;
+    }
+    case Command::GetScreenshots: {
+      const auto *after = input<IPCStruct::Screenshot>(call);
+      auto *page = output<IPCStruct::ScreenshotPage>(call);
+      if (after && page) _album.list(string_of(after->id), *page);
+      return after && page;
+    }
+    case Command::SearchGifs: {
+      const auto *query = input<IPCStruct::GifQuery>(call);
+      if (query) searchGifs(*query);
+      return query;
+    }
+    case Command::GetGifs: {
+      auto *page = output<IPCStruct::GifPage>(call);
+      if (page) _gifs.fill(*page);
+      return page;
     }
     case Command::SavePicture: {
       const auto *picture = input<IPCStruct::PictureSave>(call);
       if (picture) savePicture(*picture);
       return picture;
+    }
+    case Command::HoldButtons: {
+      const auto *held = input<bool>(call);
+      if (held) _guard.hold(call.session, *held);
+      return held;
     }
     case Command::GetPhoneSignIn: {
       auto *out = output<IPCStruct::PhoneSignIn>(call);
@@ -158,6 +218,7 @@ bool IPCServer::answer(const IpcPort::Call &call) {
   };
   constexpr float *number = nullptr;
   constexpr bool *flag = nullptr;
+  constexpr int64_t *id = nullptr;
   switch (static_cast<Command>(call.command)) {
     case Command::AttemptLogin: {
       const auto *login = input<IPCStruct::Login>(call);
@@ -212,7 +273,12 @@ bool IPCServer::answer(const IpcPort::Call &call) {
                   [&](const auto &channel) {
                     _client.joinVoiceChannel(channel.serverId, channel.id);
                   });
+    case Command::CallPrivateChat:
+      return with(id, [&](int64_t channel) { _client.callPrivateChat(channel); });
+    case Command::DeclineCall:
+      return with(id, [&](int64_t channel) { _client.declineCall(channel); });
     case Command::DisconnectVoiceChannel:
+      Logger::write("Hang up: asked by the app or by the panel\n");
       _client.disconnectVoiceChannel();
       return true;
     case Command::SetSelfVoiceMode:

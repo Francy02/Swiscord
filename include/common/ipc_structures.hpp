@@ -32,6 +32,13 @@ enum class Command : uint32_t {
   LoadPicture,
   SavePicture,
   GetPhoneSignIn,
+  CallPrivateChat,
+  DeclineCall,
+  GetChatPicture,
+  HoldButtons,
+  GetScreenshots,
+  SearchGifs,
+  GetGifs,
 };
 
 namespace IPCStruct {
@@ -134,6 +141,7 @@ constexpr uint32_t Muted = 1;      // by itself or by the server
 constexpr uint32_t Deafened = 2;
 constexpr uint32_t Streaming = 4;
 constexpr uint32_t Speaking = 8;   // only in the channel we are in
+constexpr uint32_t Ringing = 16;   // not here yet: the phone is ringing
 }  // namespace MemberFlag
 
 // Someone in a voice channel.
@@ -183,11 +191,13 @@ struct Options {
   bool chats;  // without them no text channels, private chats or mentions
 };
 
-// The last one. The first ID is 0: nothing happened yet.
-struct Notice {
-  uint32_t id;
-  char text[200];
+// Somebody is calling us. The ID of the channel is 0 when nobody is.
+struct IncomingCall {
+  DiscordChannel channel;
+  DiscordUser caller;
 };
+// Private chats with a call going on.
+typedef Array<int64_t, 16> PrivateCallList;
 
 // Everything the app redraws, in one request: polling must stay light while
 // the module is streaming.
@@ -203,7 +213,8 @@ struct Snapshot {
   GoLiveStatus live;
   Options options;
   float microphone_gain, microphone_threshold, output_volume;
-  Notice notice;
+  IncomingCall incoming;
+  PrivateCallList calls;
   Badges badges;
   DiscordMembers members;  // of the requested server
 };
@@ -214,10 +225,29 @@ constexpr uint32_t System = 2;   // "Marco joined the server"
 constexpr uint32_t Mention = 4;  // of the account in use
 }  // namespace ChatFlag
 
+// A picture of a message: how large it is, to leave its place. Where it is on
+// Discord's servers is asked only when it goes on screen.
+enum class PictureKind : uint16_t { Still, Moving, Video };
+struct ChatPicture {
+  uint16_t width, height;
+  PictureKind kind;
+};
+constexpr size_t max_chat_pictures = 10;  // as many as Discord lets one send
+
+struct ChatPictureQuery {
+  int64_t messageId;
+  uint32_t index;
+};
+struct ChatPictureLink {
+  char url[1024];  // empty = not known any more
+};
+
 struct ChatMessage {
   int64_t id;
   DiscordUser author;
   uint32_t flags;
+  uint32_t picture_count;
+  ChatPicture pictures[max_chat_pictures];
   char reply[112];  // the message it answers to, empty = none
   char text[1200];
 };
@@ -255,7 +285,41 @@ struct ChatPage {
 constexpr size_t max_chat_bytes = 2000;
 struct ChatSend {
   int64_t channelId;
+  char screenshot[52];  // empty = only words
   char text[max_chat_bytes + 1];
+};
+
+// One of the album: the storage it is in, the time and the game.
+struct Screenshot {
+  char id[52];
+};
+struct ScreenshotPage {
+  bool readable;  // there is an album
+  bool more;
+  uint32_t size;
+  Screenshot items[48];  // from the last one
+};
+constexpr size_t max_screenshots = 48 * 20;
+
+// What to look for: without words, the popular ones. serial: of who asks, to
+// know its own answer.
+struct GifQuery {
+  uint32_t serial;
+  bool open;  // false = not needed any more
+  char words[101];
+};
+struct Gif {
+  char link[160];     // what is written in the chat to send it
+  char picture[160];  // a small copy of it
+  uint16_t width, height;
+};
+constexpr size_t max_gifs = 48;
+struct GifPage {
+  uint32_t serial;
+  bool loaded;
+  uint32_t size;
+  char error[96];
+  Gif items[max_gifs];
 };
 
 constexpr size_t max_picture_bytes = 48 * 1024;

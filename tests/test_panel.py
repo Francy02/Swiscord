@@ -53,6 +53,17 @@ std::shared_ptr<const Pixels> photo(const Picture &p) {
   return image;
 }
 
+int asked_photos = 0;
+std::shared_ptr<const Photograph> snapshot(const Photo &p) {
+  ++asked_photos;
+  if (p.message % 4 == 3) return nullptr;  // still on its way
+  auto image = std::make_shared<Photograph>();
+  image->width = p.width - p.index % 2; image->height = p.height;  // rounded in another way
+  for (int y = 0; y < image->height; ++y) for (int x = 0; x < image->width; ++x)
+    image->pixels.push_back(uint16_t(x * 31 / image->width | (y * 63 / image->height) << 5 | (31 - x * 31 / image->width) << 11));
+  return image;
+}
+
 constexpr uint32_t W = 448, H = 640, STRIDE = W * 4;
 constexpr uint32_t GUARD = 0x5A5A5A5A;
 const std::vector<uint32_t> clean(STRIDE / 4 * H + 2048, GUARD);
@@ -62,7 +73,7 @@ int turn = 0;
 #define memory shown[turn]
 size_t steps = 0, unchanged = 0, pixels = 0;
 ScreenLayout layout(W, H, STRIDE);
-CanvasSoft canvas(W, H, photo);
+CanvasSoft canvas(W, H, photo, snapshot);
 View *view;
 double now_s = 1;
 const char *folder;
@@ -183,9 +194,7 @@ int main(int argc, char **argv) {
   shot("panel-6-errore");
 
   // Settings: from the first slider down to signing out, and back with B.
-  // Ultrahand is not running under the panel: the notice shows up here.
-  m.loaded = m.now.valid = true; m.now.notice.id = 4; step(); step();
-  m.now.notice.id = 5; strcpy(m.now.notice.text, "Marco: Ora è in vocale con te"); step(); step(); shot("panel-6-avviso"); now_s += 5; step();
+  m.loaded = m.now.valid = true; step(); step();
   m.now.options = {true, false, true};
   tap(423, 610); shot("panel-7-impostazioni");
   press(&Input::right); assert(fake.take().find("output") != std::string::npos);
@@ -195,6 +204,9 @@ int main(int argc, char **argv) {
   press(&Input::down); press(&Input::a);
   assert(fake.take() == "signout;");
   tap(423, 610); assert(press(&Input::b)); fake.take();
+  // Somebody is watching: − asks once more, and forgets it after a while.
+  m.now.live.state = IPCStruct::GoLiveState::Live; press(&Input::minus); assert(fake.take().empty()); shot("panel-22-conferma-chiusura"); now_s += 4; press(&Input::minus); assert(fake.take().empty()); now_s += 1; press(&Input::minus); assert(fake.take() == "leave;"); press(&Input::minus); assert(fake.take().empty());
+  m.now.live.state = IPCStruct::GoLiveState::Failed; now_s += 4; step();
   press(&Input::minus); assert(fake.take() == "leave;");
   press(&Input::r); assert(fake.take() == "server 1001;");
 
@@ -209,12 +221,36 @@ int main(int argc, char **argv) {
   assert(again.animating());
   fake.conversation(); m.chat.at_start = true; now_s += 5; step(); step(); assert(!again.animating());
   shot("panel-10-chat");
+  // Pictures in the messages, scrolling over them and back.
+  fake.gallery(); step(); step(); shot("panel-20-immagini");
+  assert(asked_photos > 0 && canvas._photos.size() >= 1);
+  // One as large as the panel, then closer, and back to the same place.
+  view->setLargestPhoto(512 * 1024); press(&Input::up); press(&Input::a); step(); shot("panel-23-immagine-grande");
+  for (int i = 0; i < 6; ++i) press(&Input::l); shot("panel-24-immagine-prima"); press(&Input::a); { Input i; i.rx = 1; for (int k = 0; k < 40; ++k) step(i); } shot("panel-25-immagine-da-vicino");
+  assert(fake.take().empty()); press(&Input::minus); press(&Input::x); assert(fake.take().empty()); press(&Input::b); step(); assert(fake.take().empty()); shot("panel-26-di-nuovo-in-chat");
+  for (int i = 0; i < 12; ++i) press(&Input::up);
+  shot("panel-21-immagini-insieme"); press(&Input::r); press(&Input::r); press(&Input::r); press(&Input::down); press(&Input::down);
+  unchanged = 0; for (int i = 0; i < 10; ++i) step(); assert(unchanged == 10);
+  fake.conversation(); m.chat.at_start = true; step(); step(); press(&Input::l); press(&Input::r); press(&Input::r); fake.take();
+  assert(canvas._photos.empty()); press(&Input::down);
   press(&Input::a);  // opens the keyboard on the letter g, the first is large
   press(&Input::a); press(&Input::right); press(&Input::a); press(&Input::x); press(&Input::r);
   shot("panel-11-simboli"); press(&Input::r);
   for (int i = 0; i < 2; ++i) press(&Input::down);
   press(&Input::a); shot("panel-12-tastiera");
   press(&Input::plus); { const auto sent = fake.take(); assert(sent == "send 81 Gh ù;"); }
+  // A screenshot over the game: with the keyboard open, and what is written leaves with it.
+  press(&Input::b); press(&Input::a); press(&Input::a); { const auto before = fake.model.album; tap(34, 345); assert(fake.take() == "album;"); fake.screenshots(40, true); step(); step(); shot("panel-27-album");
+    now_s += 1; press(&Input::r); press(&Input::r); press(&Input::r); step(); shot("panel-28-album-sotto"); fake.take(); for (int k = 0; k < 20; ++k) press(&Input::up); assert(press(&Input::b) && fake.take() == "album closed;");
+    press(&Input::a); fake.screenshots(40); step(); step(); fake.take(); press(&Input::right); press(&Input::a); step(); shot("panel-29-invio"); unchanged = 0; for (int i = 0; i < 10; ++i) step(); assert(unchanged == 10);
+    press(&Input::a); const auto sent = fake.take(); assert(sent == "send 81 G + " + std::string((*m.album.shots)[1].id) + ";album closed;"); m.album = before; m.chat.sending = false; now_s += 5; step(); step(); press(&Input::a); }
+  // The GIFs over the game: the words are written with the same keyboard, and the message that was begun waits.
+  { press(&Input::a); tap(70, 345); assert(fake.take() == "gifs ;"); step(); shot("panel-30-gif-attesa"); fake.moving(40); step(); step(); shot("panel-31-gif"); unchanged = 0; for (int i = 0; i < 10; ++i) step(); assert(unchanged == 10);
+    press(&Input::x); press(&Input::a); press(&Input::x); press(&Input::a); press(&Input::right); press(&Input::a); assert(fake.take().empty()); shot("panel-32-gif-ricerca"); press(&Input::y); press(&Input::y); press(&Input::plus); assert(fake.take() == "gifs g;"); fake.moving(20); step(); step(); shot("panel-33-gif-trovate");
+    press(&Input::x); press(&Input::b); assert(fake.take().empty()); press(&Input::down); press(&Input::down); press(&Input::r); press(&Input::r); for (int k = 0; k < 20; ++k) press(&Input::up); press(&Input::down); press(&Input::a); assert(fake.take() == "send 81 https://klipy.com/gifs/ciao-1;gifs closed;"); shot("panel-34-dopo-la-gif");
+    // Too many words are not taken. The arrow of the console closes one thing at a time.
+    press(&Input::a); tap(70, 345); fake.take(); fake.moving(7); step(); press(&Input::x); { Input i; i.a = true; for (int n = 0; n < 200; ++n) step(i); } press(&Input::plus); { const auto asked = fake.take(); assert(asked.size() == 6 + 100); } press(&Input::x); press(&Input::b); press(&Input::b); assert(fake.take() == "gifs closed;");
+    press(&Input::right); press(&Input::a); press(&Input::plus); assert(fake.take() == "send 81 G;"); }
   // Touch, delete an accent in one go, a full message, nothing beyond its limit.
   tap(20, 428); tap(20, 428); press(&Input::y); tap(400, 610); assert(fake.take() == "send 81 Q;");
   press(&Input::y); press(&Input::plus); assert(fake.take().empty());
@@ -228,6 +264,32 @@ int main(int argc, char **argv) {
   press(&Input::y); assert(fake.take().find("mode") != std::string::npos);
   assert(press(&Input::b)); assert(fake.take() == "chat 0;");
   step();
+
+  // A private chat, its phone, and somebody who calls while playing.
+  const auto channels = m.channels;
+  tap(36, 36); assert(fake.take() == "server -1;");
+  { auto d = channel("Marco", 501, 1); d.serverId = -1; d.userId = 1ll << 22; strcpy(d.icon, "abc"); m.channels = {d}; }
+  step(); step();
+  tap(250, 78); assert(fake.take() == "chat 501;");
+  fake.conversation(); m.chat.at_start = true; step(); step(); shot("panel-15-chat-privata"); fake.take();
+  tap(414, 24); shot("panel-16-chiama"); press(&Input::a); { const auto done = fake.take(); assert(done == "call 501;chat 0;"); }
+  m.now.voice.state = VoiceConnectionState::Connected; m.now.voice.channel = m.channels[0]; strcpy(m.now.voice.detail, "Sta squillando...");
+  const auto people = m.now.members; m.now.members.size = 0;
+  member(77, "Filiberto", 501, 0, "abc"); member(1ll << 22, "Marco", 501, Flag::Ringing, "abc");
+  step(); step(); shot("panel-17-squilla");
+  // Refused: it says why in full, and there is no stream to start.
+  tap(260, 552); assert(fake.take() == "live 1;");
+  m.now.voice.state = VoiceConnectionState::Failed; strcpy(m.now.voice.detail, "Discord non ti permette di chiamare questa persona. Siete amici?");
+  step(); step(); shot("panel-19-rifiutata"); tap(260, 552); assert(fake.take().empty());
+  m.now.voice = {}; m.now.members = people; fake.take();
+  // It appears in front of everything, even while writing.
+  press(&Input::a); step(); press(&Input::a); fake.take();
+  // The finger was on a letter, then where the answer appears: nothing happens.
+  { Input i; i.touching = true; i.tx = 120; i.ty = 520; step(i); fake.ring(m.channels[0], 1ll << 22, "Marco"); step(i); step(); step(); }
+  tap(120, 400); assert(fake.take().empty());
+  now_s += 1; step(); shot("panel-18-chiamata-in-arrivo");
+  tap(120, 400); { const auto done = fake.take(); assert(done.find("join 501;") == 0); }
+  m.now.incoming = {}; m.channels = channels; press(&Input::left); press(&Input::r); press(&Input::r); assert(fake.take().find("server 1001;") != std::string::npos); step(); step();
 
   // Rounded on the right: the game shows through the corners. On the left the
   // panel touches the edge of the screen.
@@ -258,6 +320,7 @@ int main(int argc, char **argv) {
     canvas.text(v, v, "Prova è 日本 😀", 28, {255, 255, 255}, Font::Regular);
     canvas.icon(Icon::Logo, {v, v, 90, 90}, {9, 9, 9});
     canvas.picture({Picture::Kind::User, 1, "a"}, {v, v, 48, 48}, 24);
+    canvas.photo({4, 1, 260, 146}, v, v, 8); canvas.photo({4, 0, 1, 1}, v, v, 8);
     const Rect outside{v, v, 10, 10};
     canvas.clip(&outside);
     canvas.fill({0, 0, 448, 720}, {9, 9, 9}, 5);

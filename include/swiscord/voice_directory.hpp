@@ -12,7 +12,8 @@
 
 #include "memory_limits.hpp"
 
-// Who is in which voice channel, for every server of the account.
+// Who is in which voice channel, for every server of the account. The calls of
+// the private chats are a server of their own: IPCStruct::direct_messages.
 // No platform dependencies: tests/test_voice_directory.py builds it on the host.
 class VoiceDirectory {
  public:
@@ -31,7 +32,8 @@ class VoiceDirectory {
   void update(int64_t server, int64_t channel, int64_t user,
               const std::string &name, const std::string &avatar,
               uint32_t flags) {
-    if (server <= 0 || user <= 0) return;
+    if ((server <= 0 && server != IPCStruct::direct_messages) || user <= 0)
+      return;
     auto it = find(server, user);
     if (channel <= 0) {
       if (it != _entries.end()) _entries.erase(it);
@@ -61,6 +63,23 @@ class VoiceDirectory {
                                     return entry.server == server;
                                   }),
                    _entries.end());
+  }
+
+  // A private call that ended, or whose list arrives again.
+  void removeChannel(int64_t channel) {
+    _entries.erase(std::remove_if(_entries.begin(), _entries.end(),
+                                  [channel](const Entry &entry) {
+                                    return entry.channel == channel;
+                                  }),
+                   _entries.end());
+  }
+  // How many people are in, without us.
+  size_t others(int64_t channel, int64_t self) const {
+    return static_cast<size_t>(
+        std::count_if(_entries.begin(), _entries.end(),
+                      [channel, self](const Entry &entry) {
+                        return entry.channel == channel && entry.user.id != self;
+                      }));
   }
 
   // Voice states of the first connection come without names. Returns the users

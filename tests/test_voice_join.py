@@ -41,7 +41,7 @@ struct NetworkWatch {
 namespace SleepyDiscord {
 struct Server {};
 struct Channel {};
-struct VoiceServerUpdate { Snowflake<Server> serverID; };
+struct VoiceServerUpdate { Snowflake<Server> serverID; Snowflake<Channel> channelID; };
 struct VoiceConnection {};
 struct BaseVoiceEventHandler {
   virtual ~BaseVoiceEventHandler() = default;
@@ -107,6 +107,14 @@ class SwiscordClient : public DiscordClient {
   bool _start_waiting = false; int64_t _start_by = -1; int starts = 0; void tickStart(); void startConnection() { _start_waiting = false; ++starts; }
   struct Settings { void tick(int64_t) {} }; std::unique_ptr<Settings> _settings;
   void joinVoiceChannel(int64_t,int64_t);
+  // Private calls have a test of their own: tests/test_private_calls.py
+  struct Calls { void quiet(int64_t,int64_t) {} bool has(int64_t) { return true; } } *_calls=nullptr;
+  int64_t _dialing=0,_call_asked_until=-1,_calling_until=-1; bool _dial_waiting=false,_call_answered=false;
+  SleepyDiscord::Snowflake<int> getID() const { return {}; }
+  static SleepyDiscord::Snowflake<SleepyDiscord::Server> serverOf(int64_t id) { return id; }
+  static bool isDirect(int64_t id) { return id == -1; }
+  IPCStruct::DiscordChannel directChannel(int64_t) { return {}; }
+  void updateIncoming() {} void tickCalls() {}
   void disconnectVoiceChannel();
   void tick();
 };

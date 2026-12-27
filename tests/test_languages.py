@@ -77,6 +77,14 @@ int main(int argc, char **argv) {
   if (W < 900) tap(250, 70); else tap(200, 70);
   fake.conversation(); m.chat.at_start = true; now_s += 5; look("8-chat");
   if (W < 900) { press(&Input::a); look("9-keyboard"); press(&Input::r); press(&Input::r); look("9-letters"); }
+  if (W < 900) press(&Input::b);
+  press(&Input::b); step();
+  { auto d = channel("Marco", 501, 1); d.serverId = -1; d.userId = 1ll << 22; tap(36, 36); m.channels = {d}; }
+  if (W < 900) tap(250, 78); else tap(200, 78);
+  step(); press(&Input::minus); look("10-call"); press(&Input::a);
+  m.now.voice.state = VoiceConnectionState::Connected; m.now.voice.channel = m.channels[0]; strcpy(m.now.voice.detail, tr("Nobody has answered yet: you can wait or leave."));
+  m.now.members.size = 0; member(77, "Filiberto", 501, 0, "abc"); member(1ll << 22, "Marco", 501, Flag::Ringing, "abc"); step(); step(); look("10-ringing");
+  fake.ring(m.channels[0], 1ll << 22, "Marco"); m.now.voice.channel.id = 12; step(); now_s += 1; look("10-answer"); m.now.voice = {}; look("10-answer-free");
   assert(!fake.take().empty());
   return bad != 0;
 }

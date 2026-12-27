@@ -33,9 +33,12 @@ class PhoneKey {
 # As in third_party/sleepy-discord/src: server.cpp wants the whole client.
 NAMES = """
 #include <sleepy_discord/server_member.h>
+#include <sleepy_discord/voice.h>
 namespace SleepyDiscord {
 User::User(const json::Value &json) : User(json::fromJSON<User>(json)) {}
 ServerMember::ServerMember(const json::Value &json) : ServerMember(json::fromJSON<ServerMember>(json)) {}
+VoiceState::VoiceState(const json::Value &json) : VoiceState(json::fromJSON<VoiceState>(json)) {}
+VoiceServerUpdate::VoiceServerUpdate(const json::Value &json) : VoiceServerUpdate(json::fromJSON<VoiceServerUpdate>(json)) {}
 }
 """
 
@@ -44,6 +47,7 @@ CHECKS = r"""
 #include <cassert>
 #include <cstdio>
 #include <sleepy_discord/server_member.h>
+#include <sleepy_discord/voice.h>
 #include <swiscord/phone_sign_in.hpp>
 
 struct Line : PhoneSignIn::Line {
@@ -67,6 +71,19 @@ int main() {
   assert(member.user.ID.number() == 41 && member.user.username == "anna" && member.user.globalName == "Anna");
   assert(member.user.bot && member.user.avatar.empty());
   assert(member.nick == "Annina" && member.roles.size() == 2 && member.deaf && !member.mute);
+
+  // In a private call there is no server: null, or nothing at all.
+  for (const char *guild : {"\"guild_id\":null,", "", "\"guild_id\":\"50\","}) {
+    rapidjson::Document a, b;
+    a.Parse(("{" + std::string(guild) + R"("channel_id":"501","user_id":"41","session_id":"s","deaf":false,"mute":false,"self_deaf":false,"self_mute":true,"self_video":false,"suppress":false,"request_to_speak_timestamp":null})").c_str());
+    b.Parse(("{" + std::string(guild) + R"("channel_id":"501","token":"t","endpoint":"rtc.example:443"})").c_str());
+    assert(!a.HasParseError() && !b.HasParseError());
+    const SleepyDiscord::VoiceState state(a);
+    const SleepyDiscord::VoiceServerUpdate update(b);
+    const std::string server = std::string(guild).find("50") == std::string::npos ? "" : "50";
+    assert(state.serverID.string() == server && state.channelID.number() == 501 && state.userID.number() == 41 && state.selfMute);
+    assert(update.serverID.string() == server && update.channelID.number() == 501 && update.token == "t");
+  }
 
   int64_t now = 100000;
   PhoneSignIn phone([] { return std::make_unique<Line>(); }, [](const std::string &) { return PhoneSignIn::Reply{}; },

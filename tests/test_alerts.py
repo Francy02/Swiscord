@@ -86,11 +86,22 @@ int main(int argc, char **argv) {
   at(V::Connected, G::Live); assert(at(V::Disconnected, G::Off) == "leave;" && at(V::Failed, G::Failed) == "");
   at(V::Connected, G::Off); assert(at(V::Reconnecting, G::Off) == "leave;" && at(V::Connecting, G::Off) == "" && at(V::Connected, G::Off) == "join;");
 
+  // Answered while it rings: the sound fades at once, without a click, and the others go on.
+  for (const bool own : {false, true}) for (const int at : {0, 960, 9600, 86000}) {
+    SoundBoard board, alone; if (own) board.play(std::vector<int16_t>(200000, 6000), 0, Sound::Ring); else board.play(Sound::Ring);
+    const auto next = [](SoundBoard &b) { int16_t out[2] = {0}; b.mix(out, 1); return int(out[0]); };
+    int last = 0; for (int i = 0; i < at; ++i) last = next(board);
+    board.stop(Sound::Join); board.stop(Sound::Ring); board.stop(Sound::Ring); int frames = 0, jump = 0; if (!at) last = own ? 6000 : 0;
+    while (board.playing()) { const int now = next(board); jump = std::max(jump, abs(now - last)); last = now; assert(++frames <= 1921); }
+    assert(jump < 2600 && abs(last) < 60);
+    board.play(Sound::Ring, 110); board.play(Sound::Join); board.stop(Sound::Ring); alone.play(Sound::Join); for (int i = 0; i < 48000; ++i) assert(next(board) == next(alone)); assert(!board.playing());
+  }
+
   // Sounds: they start, stay moderate, end softly and leave the voices alone.
   for (int s = 0; s < int(Sound::Count); ++s) {
     SoundBoard board; board.play(Sound(s));
     std::vector<int16_t> all; int blocks = 0;
-    while (board.playing()) { int16_t out[1920] = {0}; board.mix(out, 960); all.insert(all.end(), out, out + 1920); assert(++blocks < 60); }
+    while (board.playing()) { int16_t out[1920] = {0}; board.mix(out, 960); all.insert(all.end(), out, out + 1920); assert(++blocks < 100); }
     int peak = 0, jump = 0; size_t last = 0;
     for (size_t i = 2; i < all.size(); ++i) { peak = std::max(peak, abs(all[i])); jump = std::max(jump, abs(all[i] - all[i - 2])); if (all[i]) last = i; assert(i % 2 == 0 || all[i] == all[i - 1]); }
     printf("%-10s %4zu ms, peak %5.1f%%, jump %d\n", sound_name(Sound(s)), last / 96, peak / 327.67, jump);
@@ -144,6 +155,7 @@ client = r'''
 #include <memory>
 #include <swiscord/alerts.hpp>
 #include <swiscord/notice_service.hpp>
+#include <swiscord/private_calls.hpp>
 #include <swiscord/swiscord_settings.hpp>
 #include <swiscord/voice_directory.hpp>
 #include <common/logger.hpp>
@@ -160,7 +172,7 @@ struct SwiscordAudioPlayer { SwiscordAudioPlayer() { ++players; } ~SwiscordAudio
 struct SwiscordClient {
   struct Roles { std::vector<int64_t> list; int64_t until = -1; };
   std::map<int64_t, Roles> _roles;
-  Alerts::CallCues _call_cues; Alerts::Limiter _alert_limiter; IPCStruct::Notice _notice{};
+  Alerts::CallCues _call_cues; Alerts::Limiter _alert_limiter; int64_t _seen_at = -1; bool onScreen() const;
   std::shared_ptr<SwiscordAudioPlayer> _sound_player; int64_t _sound_until = 0;
   std::unique_ptr<SwiscordSettings> _settings = std::make_unique<SwiscordSettings>("settings.ini");
   IPCStruct::VoiceStatus _voice_status{}; IPCStruct::GoLiveStatus _go_live_status{};
@@ -172,7 +184,10 @@ struct SwiscordClient {
   struct Reply { int statusCode; std::string text; }; int asked = 0; int status = 200;
   Reply getMember(SleepyDiscord::Snowflake<SleepyDiscord::Server>, SleepyDiscord::Snowflake<SleepyDiscord::User>) { ++asked; return {status, R"({"roles":["60"]})"}; }
   SleepyDiscord::Snowflake<SleepyDiscord::User> getID() const { return 77; }
-  void setOptions(const IPCStruct::Options &); void cue(Sound, int = 0); void notice(Sound, const std::string &, const std::string &, int, int64_t = 0, const std::string & = ""); void setNotices(NoticeService *);
+  void setOptions(const IPCStruct::Options &); void cue(Sound, int = 0); void notice(Sound, const std::string &, const std::string &, int, int64_t = 0, const std::string & = ""); void setNotices(NoticeService *); void messageLost(const std::string &);
+  // Private calls: tests/test_private_calls.py
+  PrivateCalls *_calls = nullptr; People _people; IPCStruct::IncomingCall _incoming{}; struct { int64_t at = -1; Alerts::Mention mention; } _late;
+  void showMention(const Alerts::Mention &);
   void announce(int64_t, int64_t, int64_t, uint32_t); bool haveRole(int64_t, const std::vector<int64_t> &);
   void onMessageEvent(const std::string &); void tickAlerts();
 };
@@ -219,7 +234,7 @@ int main() {
   };
   // Someone comes in, mutes the microphone, streams, goes away.
   assert(state(5, 42)); std::string text = take();
-  assert(text.find("\"title\":\"Marco\"") != std::string::npos && text.find("Ora è in vocale con te") != std::string::npos && c._notice.id == 1 && !strncmp(c._notice.text, "Marco: Ora", 10));
+  assert(text.find("\"title\":\"Marco\"") != std::string::npos && text.find("Ora è in vocale con te") != std::string::npos);
   assert(!state(5, 42, IPCStruct::MemberFlag::Muted) && take().empty());
   assert(state(5, 42, IPCStruct::MemberFlag::Streaming) && take().empty() && !state(5, 42, IPCStruct::MemberFlag::Streaming) && state(5, 42));
   assert(state(5, 43) && take().empty() && !state(5, 44) && state(5, 42) && !take().empty() && state(5, 0) && take().empty());
@@ -260,6 +275,17 @@ int main() {
     notices->onShown([&](Sound sound, bool shown) { early = !shown || ::files().size() != 1 || !exists("icons/swiscord5.rgba"); c.cue(sound, shown ? 110 : 0); });
     work(); assert(!early && sound_board().playing()); int16_t out[1920] = {0}; int quiet = 0; while (quiet < 20) { std::fill(out, out + 1920, int16_t(0)); sound_board().mix(out, 960); if (std::any_of(out, out + 1920, [](int16_t v) { return v != 0; })) break; ++quiet; }
     assert(quiet == 5); take(); c.setNotices(notices.get()); }
+  // A call: no sound from here, never too many, one file at a time and nothing left when it ends.
+  { NetworkWatch::now += 20000; sound_board().clear(); int heard = 0; notices->onShown([&](Sound, bool) { ++heard; });
+    const auto call = [&](const char *picture) { NetworkWatch::now += 10; c.notice(Sound::Ring, "Marco", "chiama", 8000, 5, picture); work(); };
+    for (int i = 0; i < 9; ++i) { call("abc"); assert(::files().size() == 1); } assert(!heard && !sound_board().playing() && exists("icons/swiscord5.rgba"));
+    const std::string last = ::files()[0]; call("abc"); assert(::files().size() == 1 && ::files()[0] != last);
+    for (int i = 0; i < 4; ++i) { c.notice(Sound::Join, "a", "b", 4000); work(); } assert(heard == 4 && ::files().size() == 5);  // the others still have their places
+    notices->callOver(); work(); assert(::files().size() == 4 && take().find("chiama") == std::string::npos); NetworkWatch::now += 3000; work(); assert(!exists("icons/swiscord5.rgba"));
+    call(""); assert(::files().size() == 1); c.notice(Sound::Ring, "Marco", "chiama", 8000, 5, ""); notices->callOver(); work(); assert(::files().empty());  // one still waiting does not come out afterwards
+    notices->callOver(); c.notice(Sound::Ring, "Anna", "chiama", 8000, 6, ""); work(); assert(take().find("Anna") != std::string::npos);  // the next call does
+    call(""); notices->forget(); work(); assert(::files().empty());
+    c._settings->setNotices(false); call(""); assert(::files().empty() && !sound_board().playing()); c._settings->setNotices(true); NetworkWatch::now += 20000; c.setNotices(notices.get()); }
   // Without a picture, or if it does not arrive: our icon.
   faces = 0; direct("null"); assert(faces == 0 && ::files()[0].compare(0, 9, "swiscord-") == 0); take();
   face.clear(); direct("\"abc\""); assert(faces == 1 && ::files()[0].compare(0, 9, "swiscord-") == 0 && !exists("icons/swiscord5.rgba")); take(); face.assign(10000, 'f');
@@ -288,6 +314,15 @@ int main() {
   c.onUnread({}); assert(badges().empty());
   { std::vector<std::pair<std::string, int>> many; for (int i = 1; i < 200; ++i) many.emplace_back(std::to_string(i), 1); c.onUnread(many); IPCStruct::Badges b{}; notices->fill(b); assert(b.size == 64); notices->forget(); assert(badges().empty()); }
 
+  // Swiscord is open, in the app or in the panel: the sound alone. Closed for two seconds: as before.
+  for (const Sound sound : {Sound::Mention, Sound::Join}) { NetworkWatch::now += 20000; c._seen_at = NetworkWatch::now; assert(c.onScreen()); sound_board().clear();
+    c.notice(sound, "a", "b", 4000); assert(sound_board().playing()); work(); assert(files().empty());
+    NetworkWatch::now += 1900; assert(c.onScreen()); NetworkWatch::now += 200; assert(!c.onScreen()); c.notice(sound, "a", "b", 4000); work(); assert(files().size() == 1); take(); }
+  // A message of ours that did not leave: said over the game, without a picture. With Swiscord open only the sound.
+  NetworkWatch::now += 20000; c._seen_at = -1; c.messageLost("Messaggio non inviato"); work(); { const auto text = take(); assert(text.find("Swiscord") != std::string::npos && text.find("Messaggio non inviato") != std::string::npos); }
+  NetworkWatch::now += 20000; c._seen_at = NetworkWatch::now; sound_board().clear(); c.messageLost("x"); assert(sound_board().playing()); work(); assert(files().empty());
+  NetworkWatch::now += 20000; c._seen_at = NetworkWatch::now; for (int i = 0; i < 9; ++i) c.notice(Sound::Join, "a", "b", 4000); c._seen_at = -1; c.notice(Sound::Join, "a", "b", 4000); work(); assert(files().size() == 1); take();  // those only heard do not take the place of the others
+  c._seen_at = NetworkWatch::now + 20000; sound_board().clear(); direct("null"); assert(sound_board().playing() && files().empty() && badges().find("-1/90=") != std::string::npos); c._seen_at = -1; notices->forget();
   // Many at once: four notices, and the settings.
   NetworkWatch::now += 20000; for (int i = 0; i < 9; ++i) c.notice(Sound::Join, "a", "b", 4000); assert(files().size() == 4); take();
   c.setOptions({false, true, true}); assert(!c._settings->notices()); NetworkWatch::now += 20000; sound_board().clear(); c.notice(Sound::Join, "a", "b", 4000); assert(sound_board().playing() && files().empty());

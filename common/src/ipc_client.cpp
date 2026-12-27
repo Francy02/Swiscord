@@ -127,17 +127,51 @@ void IPCClient::joinVoiceChannel(int64_t serverId, int64_t channelId) {
   send(Command::JoinVoiceChannel, channel);
 }
 
-void IPCClient::sendChat(int64_t channelId, const std::string &text) {
+void IPCClient::sendChat(int64_t channelId, const std::string &text,
+                         const std::string &screenshot) {
   auto message = std::make_unique<IPCStruct::ChatSend>();
   message->channelId = channelId;
   IPCStruct::copy_text(message->text, sizeof(message->text), text);
+  IPCStruct::copy_text(message->screenshot, sizeof(message->screenshot),
+                       screenshot);
   send(Command::SendChat, *message);
+}
+
+void IPCClient::getScreenshots(const std::string &after,
+                               IPCStruct::ScreenshotPage &page) {
+  IPCStruct::Screenshot query{};
+  IPCStruct::copy_text(query.id, sizeof(query.id), after);
+  page = {};
+  call(Command::GetScreenshots, &query, sizeof(query), &page, sizeof(page));
+}
+
+void IPCClient::searchGifs(uint32_t serial, bool open,
+                           const std::string &words) {
+  IPCStruct::GifQuery query{};
+  query.serial = serial;
+  query.open = open;
+  IPCStruct::copy_text(query.words, sizeof(query.words), words);
+  send(Command::SearchGifs, query);
+}
+
+void IPCClient::getGifs(IPCStruct::GifPage &page) {
+  page = {};
+  call(Command::GetGifs, nullptr, 0, &page, sizeof(page));
 }
 
 void IPCClient::getChat(const IPCStruct::ChatQuery &query,
                         IPCStruct::ChatPage &page) {
   page.valid = false;
   call(Command::GetChat, &query, sizeof(query), &page, sizeof(page));
+}
+
+std::string IPCClient::getChatPicture(int64_t message, uint32_t index) {
+  const IPCStruct::ChatPictureQuery query{message, index};
+  auto link = std::make_unique<IPCStruct::ChatPictureLink>();
+  if (!call(Command::GetChatPicture, &query, sizeof(query), link.get(),
+            sizeof(*link)))
+    return "";
+  return {link->url, strnlen(link->url, sizeof(link->url))};
 }
 
 bool IPCClient::loadPicture(const std::string &key, std::string &data) {

@@ -17,13 +17,17 @@ class IpcPort {
     size_t in_size = 0;
     void *out = nullptr;
     size_t out_size = 0;
+    Handle session = 0;  // who asks
   };
   // Returns false when it does not know the command or its buffers are wrong.
   using Handler = std::function<bool(const Call &)>;
+  // Somebody left, on purpose or not.
+  using Farewell = std::function<void(Handle session)>;
 
   static constexpr s32 max_sessions = 8;
 
-  explicit IpcPort(Handler handler) : _handler(std::move(handler)) {}
+  explicit IpcPort(Handler handler, Farewell farewell = {})
+      : _handler(std::move(handler)), _farewell(std::move(farewell)) {}
   IpcPort(const IpcPort &) = delete;
   IpcPort &operator=(const IpcPort &) = delete;
 
@@ -60,6 +64,7 @@ class IpcPort {
   static constexpr Result unknown_command = MAKERESULT(10, 221);
 
   Handler _handler;
+  Farewell _farewell;
   SmServiceName _name{};
   bool _open = false;
   Handle _handles[1 + max_sessions]{};  // the door, then who is inside
@@ -76,8 +81,10 @@ class IpcPort {
   }
 
   void dismiss(s32 index) {
-    svcCloseHandle(_handles[index]);
+    const Handle session = _handles[index];
+    svcCloseHandle(session);
     _handles[index] = _handles[--_count];
+    if (_farewell) _farewell(session);
   }
 
   // Returns false when the session is over.
@@ -107,6 +114,7 @@ class IpcPort {
     if (command) {
       Call call;
       call.command = number;
+      call.session = session;
       if (request.meta.num_send_buffers) {
         call.in = hipcGetBufferAddress(request.data.send_buffers);
         call.in_size = hipcGetBufferSize(request.data.send_buffers);

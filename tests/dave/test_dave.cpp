@@ -144,6 +144,34 @@ int main() {
   assert(encrypted == opus);
   assert(!b2.session->decrypt(alice, opus.data(), opus.size(), plain));
 
+  // An empty channel: only Session Description and external sender arrive, then
+  // nothing until somebody comes. In, without ever sending; then a normal group.
+  for (const uint16_t id : {uint16_t(0), uint16_t(77)}) {
+    Peer first(alice), late(bob);
+    assert(!first.session->enterAlone());  // not described yet
+    assert(first.session->configure(1, 1)); assert(!first.session->enterAlone());
+    assert(first.receive(25, package));
+    assert(!first.session->ready() && !first.session->canSend());
+    first.announce(bob); assert(!first.session->enterAlone());  // somebody is there: wait for the group
+    first.session->removeUser(bob);
+    assert(first.session->enterAlone() && first.session->ready());
+    assert(!first.session->enterAlone() && !first.session->canSend());
+    assert(!first.session->encrypt(opus.data(), opus.size(), encrypted) && encrypted.empty());
+    assert(!first.session->decrypt(bob, opus.data(), opus.size(), plain));
+    assert(late.session->configure(1, 2)); assert(late.receive(25, package));
+    first.announce(bob); late.announce(alice); assert(!late.session->enterAlone());
+    assert(first.receive(27, external.ProposeAdd(0, late.take(26))));
+    auto made = external.SplitCommitWelcome(first.take(28));
+    assert(first.receive(29, made.first, id)); assert(late.receive(30, made.second, id));
+    if (id) {
+      assert(!first.session->encrypt(opus.data(), opus.size(), encrypted) && !late.session->enterAlone());
+      assert(first.session->executeTransition(id) && late.session->executeTransition(id));
+    }
+    assert(first.session->ready() && first.session->canSend() && late.session->canSend());
+    roundtrip(first, late, alice); roundtrip(late, first, bob);
+  }
+  legacy.session->removeUser(bob); assert(!legacy.session->enterAlone()); legacy.announce(bob);
+
   Peer invalid(alice);
   assert(!invalid.session->configure(2, 42));
   assert(!invalid.session->addUser("18446744073709551616"));
