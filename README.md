@@ -68,7 +68,13 @@ capture card, no phone next to you.
 | **Microphone** | To talk, a headset with a microphone. The console has none of its own. Listening works with the speakers too. |
 
 It was tested on a **Switch Lite with firmware 23.5.0 and Atmosphère 1.12.2**. Other
-models and versions should work, but nobody has tried them yet: tell us how it goes.
+models should work, but nobody has tried them yet: tell us how it goes.
+
+> [!WARNING]
+> **Do not install it on firmware 20, 21 or 22.** There Atmosphère has too little memory
+> for programs like this one, and the console can stop with an error while it starts.
+> You need **firmware 23.0.0 or newer** and **Atmosphère 1.12.1 or newer**. Did it already
+> happen? [Here is how to start the console again](#if-something-does-not-work).
 
 ## Install
 
@@ -216,6 +222,7 @@ sign that device out. Changing the password works too.
 
 | What you see | What to do |
 |---|---|
+| The console stops while it starts, with an error on `0100000000000008` | There is not enough memory for Swiscord. Turn the console off, delete the folder `/atmosphere/contents/5600000000000000` from the microSD card and turn it on again. Then check the versions in [What you need](#what-you-need). |
 | *The background service does not answer* | Restart the console. If it stays, copy **all** the files of the zip again: the three parts must have the same version. |
 | Swiscord is not in Ultrahand | Check that `/switch/.overlays/swiscord.ovl` is on the card. |
 | The QR code does not appear | Check the Internet connection of the console, and that its date and time are right. |
