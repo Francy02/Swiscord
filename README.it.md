@@ -23,7 +23,6 @@
 </p>
 
 <p align="center">
-  <a href="https://dsc.gg/chillinroom"><img src="https://img.shields.io/badge/Discord-Chillin%27%20Room-5865F2" alt="Discord: Chillin' Room"></a>
   <a href="https://ko-fi.com/francy02"><img src="https://img.shields.io/badge/Sostienimi%20su%20Ko--fi-72a4f2" alt="Sostienimi su Ko-fi"></a>
 </p>
 
@@ -339,7 +338,6 @@ usa Swiscord. Anche se ti funziona tutto, entra e dillo. Lì puoi:
 Puoi aiutare anche così:
 
 - **Fallo conoscere** a un amico che gioca su una console come la tua, o lascia una stella qui su GitHub.
-- **[Chillin' Room](https://dsc.gg/chillinroom)** è il mio server Discord personale, per tutto il resto: passa a salutare.
 - Swiscord è gratis. Se ti piace, puoi [sostenermi su Ko-fi](https://ko-fi.com/francy02): non sblocca niente, ma
   aiuta.
 

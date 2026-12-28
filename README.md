@@ -23,7 +23,6 @@
 </p>
 
 <p align="center">
-  <a href="https://dsc.gg/chillinroom"><img src="https://img.shields.io/badge/Discord-Chillin%27%20Room-5865F2" alt="Discord: Chillin' Room"></a>
   <a href="https://ko-fi.com/francy02"><img src="https://img.shields.io/badge/Support%20me%20on%20Ko--fi-72a4f2" alt="Support me on Ko-fi"></a>
 </p>
 
@@ -378,7 +377,6 @@ tell me. Even if everything works for you, come in and say so. There you can:
 You can also help like this:
 
 - **Share it** with a friend who plays on a console like yours, or leave a star here on GitHub.
-- **[Chillin' Room](https://dsc.gg/chillinroom)** is my own Discord server, for everything else: come and say hello.
 - Swiscord is free. If you like it, you can [support me on Ko-fi](https://ko-fi.com/francy02): it unlocks nothing,
   but it helps.
 
