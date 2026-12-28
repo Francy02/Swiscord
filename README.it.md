@@ -19,6 +19,10 @@
 </p>
 
 <p align="center">
+  <a href="https://dsc.gg/swiscord"><img src="https://img.shields.io/badge/Discord-Entra%20nel%20server%20di%20Swiscord-FF3836?style=for-the-badge&logo=discord&logoColor=white" alt="Entra nel server Discord di Swiscord"></a>
+</p>
+
+<p align="center">
   <a href="https://dsc.gg/chillinroom"><img src="https://img.shields.io/badge/Discord-Chillin%27%20Room-5865F2" alt="Discord: Chillin' Room"></a>
   <a href="https://ko-fi.com/francy02"><img src="https://img.shields.io/badge/Sostienimi%20su%20Ko--fi-72a4f2" alt="Sostienimi su Ko-fi"></a>
 </p>
@@ -32,6 +36,13 @@ acquisizione, niente telefono accanto.
 > **Discord non permette i client non ufficiali con gli account personali.**
 > L'account che usi qui può essere limitato o chiuso. Creane un secondo per la
 > console e non usarne uno a cui tieni.
+
+> [!IMPORTANT]
+> **[Entra nel server di Swiscord](https://dsc.gg/swiscord): il progetto cresce grazie a chi ne fa parte.**
+> Io ho una sola console, una Switch Lite. Come va Swiscord sulle altre, cosa si rompe e cosa
+> fare dopo posso saperlo solo da voi. Chiedi aiuto, racconta come va sulla tua console, segnala
+> un problema, proponi un'idea: anche un solo messaggio migliora la prossima versione. Il server
+> è in inglese.
 
 ## Schermate
 
@@ -86,7 +97,9 @@ acquisizione, niente telefono accanto.
 | **Microfono** | Per parlare, delle cuffie con microfono: la console non ne ha uno suo. Per ascoltare bastano gli altoparlanti. |
 
 È stato provato su una **Switch Lite con firmware 23.5.0 e Atmosphère 1.12.2**. Altri
-modelli dovrebbero andare, ma nessuno li ha ancora provati: facci sapere.
+modelli dovrebbero andare, ma nessuno li ha ancora provati. Se hai una V1, una V2 o una OLED,
+[raccontaci come va sul server](https://dsc.gg/swiscord): ci vuole un minuto, e aiuta tutti quelli che hanno la
+stessa console.
 
 > [!WARNING]
 > **Servono il firmware 23.0.0 o più recente e Atmosphère 1.12.1 o più recente.** Sui
@@ -266,8 +279,9 @@ scollega quel dispositivo. Va bene anche cambiare la password.
 | Nessuna notifica sopra il gioco | Devono essere accese sia nelle impostazioni di Swiscord sia in quelle di Ultrahand. |
 | *In questo canale vocale serve il permesso "Video"* | Chiedi a chi gestisce il server di dartelo in quel canale. |
 
-Non basta? Apri una [segnalazione](../../issues) e scrivi il modello della console, la
-versione del firmware e di Atmosphère e cosa stavi facendo. I registri sono in
+Non basta? Chiedi in **#help** sul [server di Swiscord](https://dsc.gg/swiscord), o apri una
+[segnalazione](../../issues). Scrivi il modello della console, la versione del firmware e di
+Atmosphère e cosa stavi facendo. I registri sono in
 `/config/swiscord` (quello importante è `swiscord-sys.txt`). Non contengono messaggi né
 password, ma contengono i nomi dei tuoi server e canali: leggili prima di pubblicarli.
 **Non pubblicare mai `swiscord.ini`.**
@@ -312,7 +326,20 @@ Compilazione, prove, traduzioni e suoni sono spiegati nel
 
 ## Comunità e sostegno
 
-- **[Chillin' Room](https://dsc.gg/chillinroom)** è il mio server Discord: passa a salutare.
+**Il [server di Swiscord](https://dsc.gg/swiscord) è il cuore del progetto.** Una persona sola con una console
+sola non può sapere tutto: cosa correggere e cosa fare dopo dipende da quello che mi racconta chi
+usa Swiscord. Anche se ti funziona tutto, entra e dillo. Lì puoi:
+
+- **chiedere aiuto**, a qualunque ora: un bot conosce la guida, e al resto rispondono le persone;
+- **raccontare come va sulla tua console**, così lo sa chi ha la stessa;
+- **segnalare un problema**, con un modulo che chiede tutto quello che serve;
+- **proporre un'idea**, e votare quelle degli altri;
+- **provare per primo le versioni nuove**, e sapere quando ne esce una.
+
+Puoi aiutare anche così:
+
+- **Fallo conoscere** a un amico che gioca su una console come la tua, o lascia una stella qui su GitHub.
+- **[Chillin' Room](https://dsc.gg/chillinroom)** è il mio server Discord personale, per tutto il resto: passa a salutare.
 - Swiscord è gratis. Se ti piace, puoi [sostenermi su Ko-fi](https://ko-fi.com/francy02): non sblocca niente, ma
   aiuta.
 

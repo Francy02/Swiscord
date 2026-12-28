@@ -19,6 +19,10 @@
 </p>
 
 <p align="center">
+  <a href="https://dsc.gg/swiscord"><img src="https://img.shields.io/badge/Discord-Join%20the%20Swiscord%20server-FF3836?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Swiscord server on Discord"></a>
+</p>
+
+<p align="center">
   <a href="https://dsc.gg/chillinroom"><img src="https://img.shields.io/badge/Discord-Chillin%27%20Room-5865F2" alt="Discord: Chillin' Room"></a>
   <a href="https://ko-fi.com/francy02"><img src="https://img.shields.io/badge/Support%20me%20on%20Ko--fi-72a4f2" alt="Support me on Ko-fi"></a>
 </p>
@@ -32,6 +36,12 @@ capture card, no phone next to you.
 > **Discord does not allow unofficial clients on personal accounts.** The account
 > you use here can be limited or closed. Make a second account for the console,
 > and do not use one you care about.
+
+> [!IMPORTANT]
+> **[Join the Swiscord server](https://dsc.gg/swiscord): the project grows thanks to the people in it.**
+> I have only one console, a Switch Lite. How Swiscord goes on the others, what breaks and what
+> to make next, I can only learn from you. Get help, say how it goes on your console, report a
+> problem, propose an idea: even one message makes the next version better.
 
 ## Screenshots
 
@@ -87,7 +97,9 @@ capture card, no phone next to you.
 | **Microphone** | To talk, a headset with a microphone. The console has none of its own. Listening works with the speakers too. |
 
 It was tested on a **Switch Lite with firmware 23.5.0 and Atmosphère 1.12.2**. Other
-models should work, but nobody has tried them yet: tell us how it goes.
+models should work, but nobody has tried them yet. If you have a V1, a V2 or an OLED,
+[tell us how it goes on the server](https://dsc.gg/swiscord): it takes a minute, and it helps everybody who has
+the same console.
 
 > [!WARNING]
 > **You need firmware 23.0.0 or newer and Atmosphère 1.12.1 or newer.** On firmware 20, 21
@@ -266,8 +278,9 @@ sign that device out. Changing the password works too.
 | No notices over the game | They must be on both in the settings of Swiscord and in those of Ultrahand. |
 | *You need the "Video" permission* | Ask who runs the server to give you that permission in the channel. |
 
-Still stuck? Open an [issue](../../issues) and tell us the model of the console, the
-version of its firmware and of Atmosphère, and what you were doing. The logs are in
+Still stuck? Ask in **#help** on the [Swiscord server](https://dsc.gg/swiscord), or open an [issue](../../issues).
+Tell us the model of the console, the version of its firmware and of Atmosphère, and what you
+were doing. The logs are in
 `/config/swiscord` (`swiscord-sys.txt` is the important one). They contain no messages and
 no passwords, but they do contain the names of your servers and channels: read them
 before you post them. **Never post `swiscord.ini`.**
@@ -352,7 +365,20 @@ How it works inside: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Community and support
 
-- **[Chillin' Room](https://dsc.gg/chillinroom)** is my Discord server: come and say hello.
+**The [Swiscord server](https://dsc.gg/swiscord) is the heart of the project.** One person with one console cannot
+know everything: what gets fixed and what comes next depends on what the people who use Swiscord
+tell me. Even if everything works for you, come in and say so. There you can:
+
+- **get help**, at any hour: a bot knows the guide, and people answer the rest;
+- **say how it goes on your console**, so that who has the same one knows it;
+- **report a problem**, with a form that asks all that is needed;
+- **propose an idea**, and vote those of the others;
+- **try the new versions first**, and hear when one is out.
+
+You can also help like this:
+
+- **Share it** with a friend who plays on a console like yours, or leave a star here on GitHub.
+- **[Chillin' Room](https://dsc.gg/chillinroom)** is my own Discord server, for everything else: come and say hello.
 - Swiscord is free. If you like it, you can [support me on Ko-fi](https://ko-fi.com/francy02): it unlocks nothing,
   but it helps.
 
