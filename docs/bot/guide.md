@@ -1,4 +1,4 @@
-<!-- Swiscord 1.2.0, guide 1 -->
+<!-- Swiscord 1.2.0, guide 2 -->
 # What Swiscord is
 **What is Swiscord?**
 An unofficial Discord client for a Nintendo Switch with custom firmware. You talk with your friends, read and write messages and stream the game you are playing, all from the console: no computer, no capture card, no phone.
@@ -189,6 +189,31 @@ Yes, everywhere.
 
 **Can I sign in with e-mail and password, or with a bot?**
 Yes, in the full-screen app from the `optional-home-button` folder. With e-mail and password Discord often asks for a captcha that the console cannot show, so the QR code is easier. For a bot, write `Bot ` and then its token in the first box, with no password: a bot cannot stream, and this way has been tested much less.
+
+**What should `swiscord.ini` look like? Where do I put my token?**
+Like this. Only the first line matters, the rest are the settings and you can leave them out:
+```ini
+token=YOUR_TOKEN_HERE
+
+[voice]
+mic_multiplier=1.0000
+mic_threshold=0.000000
+global_audio_volume=1.0000
+
+[alerts]
+screen=1
+sounds=1
+
+[chat]
+visible=1
+```
+1. Turn the console off and open `/config/swiscord/swiscord.ini` on its microSD card. If it is not there, create it, and check that the computer did not call it `swiscord.ini.txt`
+2. Write your token after `token=`. This line must be at the top, above `[voice]`
+3. Save, put the card back and turn the console on
+
+For a bot, write `token=Bot ` and then its token.
+
+**A token is like a password:** whoever has it can use your account. Never post this file with your token in it. The QR code is easier, and it writes the file for you.
 
 **How do I sign out or change account?**
 Choose **Sign out** in the settings of Swiscord, then sign in with the other account. It keeps one account at a time.

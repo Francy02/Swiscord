@@ -88,5 +88,6 @@ Does it have push to talk, noise suppression or a soundboard? = PTT | background
 What happens when the network drops or the console sleeps? = sleep mode | standby | wifi drops | reconnect | call lost after sleep
 Can I read threads, forums, stickers or polls? = thread | forum channel | sticker | poll | stage channel
 Can I add friends, join a server or start a new chat? = friend request | accept an invite | invite link | new DM | write to somebody new
+What should `swiscord.ini` look like? Where do I put my token? = example of the ini file | config file format | sign in with a token | login via config | paste the token | what do I write in swiscord.ini | the ini is empty or missing
 Can I sign in with e-mail and password, or with a bot? = login without the phone | no QR code login | password login | bot token | bot account
 Is Discord down right now? = Discord outage | server problems at Discord | Discord status | is it only me
